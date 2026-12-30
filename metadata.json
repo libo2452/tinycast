@@ -1,0 +1,6 @@
+{
+  "name": "Tinycast Mini",
+  "description": "Minimal Windows-ready Tinycast productivity launcher built with a Tauri 2 hybrid shell and React.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
