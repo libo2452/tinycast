@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  inferAppMeta,
+  markExistingScannedApps,
   resolveCustomAppPath,
   sanitizeCustomApps,
+  scannedToCustomAppRecord,
   validateCustomAppDraft,
 } from './apps';
 
@@ -75,4 +78,63 @@ test('sanitizeCustomApps drops invalid or duplicate records', () => {
   assert.equal(clean[0].name, 'Figma');
   assert.equal(clean[1].name, 'Slack');
   assert.equal(clean[1].iconKey, 'file');
+});
+
+test('inferAppMeta classifies common apps across platforms', () => {
+  assert.deepEqual(inferAppMeta('Visual Studio Code', '/Applications/Visual Studio Code.app'), {
+    iconKey: 'code',
+    category: '开发工具',
+  });
+  assert.deepEqual(inferAppMeta('iTerm'), { iconKey: 'terminal', category: '终端' });
+  assert.deepEqual(inferAppMeta('Arc', '/Applications/Arc.app'), {
+    iconKey: 'globe',
+    category: '浏览器',
+  });
+  assert.deepEqual(inferAppMeta('WeChat'), { iconKey: 'file', category: '系统应用' });
+});
+
+test('markExistingScannedApps and scannedToCustomAppRecord dedupe and map platform paths', () => {
+  const marked = markExistingScannedApps(
+    [
+      {
+        name: 'Visual Studio Code',
+        path: '/Applications/Visual Studio Code.app',
+        category: '开发工具',
+        platform: 'macos',
+        iconKey: 'code',
+      },
+      {
+        name: 'Slack',
+        path: '/Applications/Slack.app',
+        category: '系统应用',
+        platform: 'macos',
+        iconKey: 'file',
+      },
+      {
+        name: 'Slack Duplicate Path',
+        path: '/Applications/Slack.app',
+        category: '系统应用',
+        platform: 'macos',
+        iconKey: 'file',
+      },
+    ],
+    [{ name: 'visual studio code', path: '/Applications/Other.app' }]
+  );
+  assert.equal(marked.length, 2);
+  assert.equal(marked[0].exists, true);
+  assert.equal(marked[1].exists, false);
+
+  const macRecord = scannedToCustomAppRecord(marked[1]);
+  assert.equal(macRecord.macosPath, '/Applications/Slack.app');
+  assert.equal(macRecord.windowsPath, '');
+
+  const winRecord = scannedToCustomAppRecord({
+    name: 'WeChat',
+    path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\WeChat.lnk',
+    category: '系统应用',
+    platform: 'windows',
+    iconKey: 'file',
+  });
+  assert.equal(winRecord.windowsPath.endsWith('WeChat.lnk'), true);
+  assert.equal(winRecord.macosPath, '');
 });

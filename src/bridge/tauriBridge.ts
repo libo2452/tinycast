@@ -6,6 +6,7 @@
  * the local adapter so the full UX can be tested immediately.
  */
 
+import { ScanAppsResult, ScannedAppEntry } from '../core/apps';
 import { detectHostPlatform, ResolvedPlatform } from '../core/platform';
 import { WindowLayoutAction } from '../core/windowLayout';
 
@@ -45,6 +46,62 @@ export const tauriBridge = {
     const res = await invokeIfTauri<boolean>('launch_app', { path });
     if (res !== null) return { ok: res, via: 'tauri-rust' };
     return { ok: true, via: 'preview' };
+  },
+
+  async scanInstalledApps(): Promise<ScanAppsResult> {
+    if (isTauriRuntime()) {
+      try {
+        const res = await invokeIfTauri<ScannedAppEntry[]>('scan_installed_apps');
+        const apps = Array.isArray(res) ? res : [];
+        return {
+          ok: true,
+          supported: true,
+          source: 'tauri',
+          hostOs: getRuntimePlatform(),
+          apps,
+          message:
+            apps.length > 0
+              ? `已通过 Tauri 2 扫描到 ${apps.length} 个本机应用`
+              : '未在系统常见应用目录发现可用程序',
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          supported: true,
+          source: 'tauri',
+          hostOs: getRuntimePlatform(),
+          apps: [],
+          message: err instanceof Error ? err.message : '扫描系统应用失败',
+        };
+      }
+    }
+
+    try {
+      const response = await fetch('/api/apps/scan');
+      const data = (await response.json()) as ScanAppsResult;
+      if (response.ok && data && typeof data === 'object') {
+        return {
+          ok: Boolean(data.ok),
+          supported: Boolean(data.supported),
+          source: data.supported ? 'local-server' : 'web-sandbox',
+          hostOs: data.hostOs || 'unknown',
+          apps: Array.isArray(data.apps) ? data.apps : [],
+          message: data.message,
+        };
+      }
+    } catch {
+      // Fallback explanation below when no backend route is reachable
+    }
+
+    return {
+      ok: true,
+      supported: false,
+      source: 'web-sandbox',
+      hostOs: getRuntimePlatform(),
+      apps: [],
+      message:
+        '浏览器预览无法直接读取本机已安装应用。请在 macOS 或 Windows 本机运行 Tauri 2 桌面端（或本机 npm run dev）后点击自动拉取。',
+    };
   },
 
   async applyWindowLayout(action: WindowLayoutAction, gap: number): Promise<{ ok: boolean; via: string }> {

@@ -27,7 +27,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { tauriBridge, isTauriRuntime } from '../bridge/tauriBridge';
-import { AISettings, getAIModel } from '../core/aiConfig';
+import { AISettings, getActiveAIModelLabel } from '../core/aiConfig';
 import { evaluateQuery } from '../core/calculator';
 import {
   clampPaletteOffset,
@@ -303,8 +303,8 @@ export function CommandPalette({
       {
         id: 'cmd-ai',
         title: 'Quick AI',
-        subtitle: `当前模型：${getAIModel(settings.ai.model).name} · 提问、翻译与代码助手`,
-        keywords: ['ai', 'ask', 'gemini', 'chat', 'translate', 'summarize', '问答', '翻译', '总结'],
+        subtitle: `当前模型：${getActiveAIModelLabel(settings.ai).name} · 提问、翻译与代码助手`,
+        keywords: ['ai', 'ask', 'chat', 'translate', 'summarize', 'openai', 'deepseek', '问答', '翻译', '总结'],
         group: '核心工具',
         shortcut: 'Tab',
         categoryWeight: 50,
@@ -457,8 +457,8 @@ export function CommandPalette({
       {
         id: 'sys-ai-settings',
         title: 'AI Model Settings',
-        subtitle: '切换 Gemini 模型、思考深度与角色预设',
-        keywords: ['ai', 'model', 'gemini', 'thinking', 'prompt', '模型', '提示词'],
+        subtitle: '配置通用模型（OpenAI 兼容）、参数与角色预设',
+        keywords: ['ai', 'model', 'openai', 'deepseek', 'prompt', '模型', '提示词'],
         group: '系统',
         hint: 'AI',
         categoryWeight: 8,
@@ -548,7 +548,7 @@ export function CommandPalette({
     settings.hotkeys.windowMaximize,
     settings.hotkeys.windowRightHalf,
     settings.appHotkeys,
-    settings.ai.model,
+    settings.ai,
     settings.theme,
     snippets.length,
   ]);

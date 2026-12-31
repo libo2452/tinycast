@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Check,
   Clipboard,
   Cpu,
   Download,
@@ -16,13 +15,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import {
-  AI_MODELS,
-  AI_PRESETS,
-  AI_THINKING_LABELS,
-  getAIModel,
-  sanitizeThinkingLevel,
-} from '../core/aiConfig';
 import { CustomAppRecord } from '../core/apps';
 import {
   buildRaycastCompatibleExport,
@@ -46,6 +38,7 @@ import {
   TinycastSettings,
 } from '../data/defaults';
 import { tauriBridge } from '../bridge/tauriBridge';
+import { AIModelSettingsPanel } from './AIModelSettingsPanel';
 import { AppsManagerPanel } from './AppsManagerPanel';
 import { KeyCap } from './KeyCap';
 import { PlatformGuidePanel } from './PlatformGuidePanel';
@@ -67,6 +60,7 @@ interface SettingsModalProps {
   onUpdateHotkey: (key: keyof HotkeyBindings, value: string) => void;
   onUpdateAppHotkey: (appId: string, value: string) => void;
   onAddCustomApp: (record: Omit<CustomAppRecord, 'id'>) => void;
+  onAddCustomApps: (records: Omit<CustomAppRecord, 'id'>[]) => void;
   onUpdateCustomApp: (id: string, record: Omit<CustomAppRecord, 'id'>) => void;
   onDeleteCustomApp: (id: string) => void;
   onImportBundle: (bundle: ParsedImportBundle, mode: 'merge' | 'replace') => void;
@@ -128,6 +122,7 @@ export function SettingsModal({
   onUpdateHotkey,
   onUpdateAppHotkey,
   onAddCustomApp,
+  onAddCustomApps,
   onUpdateCustomApp,
   onDeleteCustomApp,
   onImportBundle,
@@ -359,172 +354,26 @@ export function SettingsModal({
                 appHotkeys={settings.appHotkeys}
                 resolvedPlatform={resolvedPlatform}
                 onAddCustomApp={onAddCustomApp}
+                onAddCustomApps={onAddCustomApps}
                 onUpdateCustomApp={onUpdateCustomApp}
                 onDeleteCustomApp={onDeleteCustomApp}
                 onGoToHotkeys={() => setTab('hotkeys')}
               />
             )}
 
-            {tab === 'ai' && (() => {
-              const activeModel = getAIModel(settings.ai.model);
-              const activePreset = AI_PRESETS.find((p) => p.id === settings.ai.preset) ?? AI_PRESETS[0];
-              return (
-                <div className="space-y-4">
-                  <div className="space-y-2 pb-3.5 border-b border-slate-200/70 dark:border-slate-800/70">
-                    <div>
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100">默认模型</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        切换后立即同步至 Quick AI 对话面板，并随本地配置与 Tinycast 备份自动保存。
-                      </p>
-                    </div>
-                    <div className="divide-y divide-slate-200/70 dark:divide-slate-800/70 rounded-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-                      {AI_MODELS.map((m) => {
-                        const selected = settings.ai.model === m.id;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            onClick={() =>
-                              onUpdate({
-                                ai: {
-                                  ...settings.ai,
-                                  model: m.id,
-                                  thinkingLevel: sanitizeThinkingLevel(m.id, settings.ai.thinkingLevel),
-                                },
-                              })
-                            }
-                            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-slate-100/95 dark:bg-slate-800/90'
-                                : 'bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-baseline gap-2">
-                                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                  {m.name}
-                                </span>
-                                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                  {m.id}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                {m.description}
-                              </p>
-                            </div>
-                            <span
-                              className={`w-5 h-5 rounded-full inline-flex items-center justify-center shrink-0 border ${
-                                selected
-                                  ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900'
-                                  : 'border-slate-300 dark:border-slate-600'
-                              }`}
-                            >
-                              {selected && <Check className="w-3 h-3" />}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200/70 dark:border-slate-800/70">
-                    <div>
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100">思考深度</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {activeModel.id === 'gemini-4-hydrogen'
-                          ? 'Gemini 4 Hydrogen 支持低 / 中 / 高三档推理深度'
-                          : '更低档位响应更快，更高档位适合复杂推理'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
-                      {activeModel.supportedThinkingLevels.map((lvl) => (
-                        <button
-                          key={lvl}
-                          type="button"
-                          onClick={() =>
-                            onUpdate({
-                              ai: {
-                                ...settings.ai,
-                                thinkingLevel: lvl,
-                              },
-                            })
-                          }
-                          className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                            settings.ai.thinkingLevel === lvl
-                              ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
-                              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          {AI_THINKING_LABELS[lvl]}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div>
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100">系统提示词预设</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        定义 Quick AI 的默认角色与回复风格
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 w-fit">
-                      {AI_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdate({
-                              ai: {
-                                ...settings.ai,
-                                preset: preset.id,
-                              },
-                            })
-                          }
-                          className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                            settings.ai.preset === preset.id
-                              ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
-                              : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {settings.ai.preset === 'custom' ? (
-                      <div className="space-y-1">
-                        <textarea
-                          value={settings.ai.customSystemPrompt}
-                          onChange={(e) =>
-                            onUpdate({
-                              ai: {
-                                ...settings.ai,
-                                customSystemPrompt: e.target.value,
-                              },
-                            })
-                          }
-                          maxLength={2000}
-                          rows={2}
-                          aria-label="自定义系统提示词"
-                          placeholder="输入自定义系统提示词，例如：请始终用简短表格总结技术方案差异…"
-                          className="w-full rounded-xl p-2.5 text-xs bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 outline-none focus:border-slate-400"
-                        />
-                        <div className="text-right text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          {settings.ai.customSystemPrompt.length} / 2000
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="rounded-xl px-3 py-2 text-[11px] leading-relaxed bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800/80 text-slate-600 dark:text-slate-400">
-                        {activePreset.prompt}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
+            {tab === 'ai' && (
+              <AIModelSettingsPanel
+                aiSettings={settings.ai}
+                onUpdateAI={(patch) =>
+                  onUpdate({
+                    ai: {
+                      ...settings.ai,
+                      ...patch,
+                    },
+                  })
+                }
+              />
+            )}
 
             {tab === 'hotkeys' && (() => {
               const allEntries = [
@@ -974,21 +823,28 @@ export function SettingsModal({
                   <div>src/core/apps.ts — 自定义跨平台应用校验、路径映射与持久化</div>
                   <div>src-tauri/src/lib.rs — 系统托盘菜单、Accessory 模式与窗口置顶</div>
                   <div>src-tauri/src/commands/hotkeys.rs — 动态全局热键同步与动作分发</div>
-                  <div>src-tauri/src/commands/launcher.rs — Windows start / macOS open -a</div>
+                  <div>src-tauri/src/commands/launcher.rs — 系统应用自动扫描与启动（Win / macOS）</div>
                   <div>src-tauri/src/commands/window_mgr.rs — Win32 DWM / macOS 辅助功能贴靠</div>
                   <div>tauri.conf.json — 输出 .msi / .exe (Win) 与 .dmg / .app (macOS)</div>
                 </div>
 
                 <div className="space-y-1.5">
-                  <p className="font-medium text-slate-900 dark:text-slate-100">Windows / macOS 本机运行与打包</p>
+                  <p className="font-medium text-slate-900 dark:text-slate-100">
+                    Windows / macOS 本机运行与打包（推荐 Node.js 22.14.0 LTS）
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    最低要求 Node.js 20.19.0 或 &gt;=22.12.0（根目录已附 .nvmrc）；已将 esbuild 对齐至 ^0.28.0 解决 npm install 的 ERESOLVE 冲突。
+                  </p>
                   <div className="rounded-xl p-3.5 bg-slate-900 text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto">
+                    <div>nvm use  # Node.js 22.14.0 (最低 20.19.0 / &gt;=22.12.0)</div>
                     <div>npm install</div>
                     <div>npm install -D @tauri-apps/cli</div>
+                    <div>npx tauri icon ./app-icon.png  # 可选：首次打包生成图标</div>
                     <div>npx tauri dev</div>
                     <div>npx tauri build</div>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    macOS 提示：窗口分屏需在「系统设置 → 隐私与安全性 → 辅助功能」授予应用权限（要求 macOS 12.0+）。
+                    macOS（12.0+）：打包产物位于 src-tauri/target/release/bundle/dmg/ 与 macos/；窗口分屏需在「系统设置 → 隐私与安全性 → 辅助功能」授予权限。未签名应用若提示无法打开，可执行 xattr -cr &quot;/Applications/Tinycast Mini.app&quot;。
                   </p>
                 </div>
 

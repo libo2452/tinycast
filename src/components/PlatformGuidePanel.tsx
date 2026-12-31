@@ -44,12 +44,12 @@ export function PlatformGuidePanel({ resolvedPlatform, hotkeys }: PlatformGuideP
     <div className="space-y-4 text-xs text-slate-700 dark:text-slate-300">
       {/* Platform switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-200/70 dark:border-slate-800/70">
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
             选择目标平台查看操作指引
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
-            {spec.badge} · 快捷键与权限说明
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {spec.badge} · 快捷键与权限
           </p>
         </div>
         <div

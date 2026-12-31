@@ -1,24 +1,32 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Calculator,
+  Check,
   Code2,
   FileText,
   Folder,
   Globe,
+  Loader2,
   Pencil,
   Plus,
+  RefreshCw,
+  Search,
   Settings,
   Sparkles,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { tauriBridge } from '../bridge/tauriBridge';
 import {
   APP_ICON_KEYS,
   AppIconKey,
   CustomAppDraft,
   CustomAppRecord,
+  markExistingScannedApps,
   resolveCustomAppPath,
+  ScanAppsResult,
+  scannedToCustomAppRecord,
   validateCustomAppDraft,
 } from '../core/apps';
 import { formatHotkeyForPlatform, ResolvedPlatform } from '../core/platform';
@@ -30,6 +38,7 @@ interface AppsManagerPanelProps {
   appHotkeys: Record<string, string>;
   resolvedPlatform: ResolvedPlatform;
   onAddCustomApp: (record: Omit<CustomAppRecord, 'id'>) => void;
+  onAddCustomApps: (records: Omit<CustomAppRecord, 'id'>[]) => void;
   onUpdateCustomApp: (id: string, record: Omit<CustomAppRecord, 'id'>) => void;
   onDeleteCustomApp: (id: string) => void;
   onGoToHotkeys: () => void;
@@ -82,6 +91,7 @@ export function AppsManagerPanel({
   appHotkeys,
   resolvedPlatform,
   onAddCustomApp,
+  onAddCustomApps,
   onUpdateCustomApp,
   onDeleteCustomApp,
   onGoToHotkeys,
@@ -90,6 +100,72 @@ export function AppsManagerPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CustomAppDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<string | null>(null);
+
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<ScanAppsResult | null>(null);
+  const [scanFilter, setScanFilter] = useState('');
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+
+  const existingRefs = useMemo(
+    () => [
+      ...builtInApps.map((a) => ({ name: a.name, path: a.path })),
+      ...customApps.map((a) => ({ name: a.name, path: resolveCustomAppPath(a, resolvedPlatform) })),
+    ],
+    [builtInApps, customApps, resolvedPlatform]
+  );
+
+  const annotatedScanned = useMemo(() => {
+    if (!scanResult?.apps.length) return [];
+    const marked = markExistingScannedApps(scanResult.apps, existingRefs);
+    const q = scanFilter.trim().toLowerCase();
+    if (!q) return marked;
+    return marked.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        a.path.toLowerCase().includes(q) ||
+        a.category.toLowerCase().includes(q)
+    );
+  }, [scanResult, existingRefs, scanFilter]);
+
+  const selectableScanned = useMemo(
+    () => annotatedScanned.filter((a) => !a.exists),
+    [annotatedScanned]
+  );
+
+  const handleScanApps = async () => {
+    setScanOpen(true);
+    setScanning(true);
+    setSelectedPaths(new Set());
+    try {
+      const res = await tauriBridge.scanInstalledApps();
+      setScanResult(res);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleToggleScanSelect = (appPath: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(appPath)) {
+        next.delete(appPath);
+      } else {
+        next.add(appPath);
+      }
+      return next;
+    });
+  };
+
+  const handleImportSelected = () => {
+    if (!scanResult) return;
+    const toImport = markExistingScannedApps(scanResult.apps, existingRefs)
+      .filter((a) => !a.exists && selectedPaths.has(a.path))
+      .map(scannedToCustomAppRecord);
+    if (!toImport.length) return;
+    onAddCustomApps(toImport);
+    setSelectedPaths(new Set());
+  };
 
   const openAdd = () => {
     setEditingId(null);
@@ -138,18 +214,151 @@ export function AppsManagerPanel({
             应用启动列表（内置 {builtInApps.length} · 自定义 {customApps.length}）
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            新增的自定义应用会同步出现在主搜索面板、置顶列表与「快捷键」绑定页面。
+            支持自动扫描系统已安装应用（macOS /Applications 与 Windows 开始菜单），或手动新增自定义路径。
           </p>
         </div>
-        <button
-          type="button"
-          onClick={formOpen ? () => setFormOpen(false) : openAdd}
-          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer"
-        >
-          {formOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{formOpen ? '收起表单' : '新增应用'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleScanApps()}
+            disabled={scanning}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border border-slate-300 text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {scanning ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>自动拉取应用</span>
+          </button>
+          <button
+            type="button"
+            onClick={formOpen ? () => setFormOpen(false) : openAdd}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer"
+          >
+            {formOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{formOpen ? '收起表单' : '新增应用'}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Auto-scan result panel */}
+      {scanOpen && (
+        <div className="rounded-xl p-3.5 bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                系统应用扫描结果
+                {scanResult?.source === 'tauri'
+                  ? '（Tauri 2 原生）'
+                  : scanResult?.source === 'local-server'
+                  ? '（本机服务）'
+                  : scanResult?.source === 'web-sandbox'
+                  ? '（浏览器沙盒）'
+                  : ''}
+              </p>
+              {scanResult?.message && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  {scanResult.message}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setScanOpen(false)}
+              aria-label="关闭扫描面板"
+              className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-200/70 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {scanning ? (
+            <div className="flex items-center gap-2 py-3 text-[11px] text-slate-500 dark:text-slate-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>正在读取系统应用目录…</span>
+            </div>
+          ) : scanResult && scanResult.apps.length > 0 ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={scanFilter}
+                    onChange={(e) => setScanFilter(e.target.value)}
+                    placeholder="筛选应用名称或路径…"
+                    className="w-full h-7 pl-8 pr-2.5 rounded-lg text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:border-slate-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedPaths.size === selectableScanned.length && selectableScanned.length > 0) {
+                      setSelectedPaths(new Set());
+                    } else {
+                      setSelectedPaths(new Set(selectableScanned.map((a) => a.path)));
+                    }
+                  }}
+                  disabled={selectableScanned.length === 0}
+                  className="h-7 px-2.5 rounded-lg text-[11px] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                >
+                  {selectedPaths.size === selectableScanned.length && selectableScanned.length > 0
+                    ? '取消全选'
+                    : '全选未添加'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleImportSelected}
+                  disabled={selectedPaths.size === 0}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-medium bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>导入所选（{selectedPaths.size}）</span>
+                </button>
+              </div>
+
+              <div className="max-h-48 overflow-y-auto palette-scroll divide-y divide-slate-200/60 dark:divide-slate-800/60 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/50">
+                {annotatedScanned.map((app) => {
+                  const checked = selectedPaths.has(app.path);
+                  return (
+                    <label
+                      key={app.path}
+                      className={`flex items-center justify-between gap-2.5 px-3 py-1.5 text-xs ${
+                        app.exists
+                          ? 'opacity-60 cursor-default'
+                          : 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          disabled={app.exists}
+                          checked={app.exists || checked}
+                          onChange={() => handleToggleScanSelect(app.path)}
+                          className="accent-slate-900 dark:accent-slate-100 shrink-0"
+                        />
+                        <SmallAppIcon iconKey={app.iconKey} />
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {app.name}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {app.path}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                        {app.exists ? '已添加' : app.category}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {/* Inline Add / Edit Form */}
       {formOpen && (
@@ -256,9 +465,7 @@ export function AppsManagerPanel({
             </div>
           </div>
 
-          {error && (
-            <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>
-          )}
+          {error && <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
         </form>
       )}
 
@@ -279,7 +486,7 @@ export function AppsManagerPanel({
 
         {customApps.length === 0 ? (
           <div className="rounded-xl px-4 py-4 text-center text-[11px] text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800">
-            暂无自定义应用，点击右上角「新增应用」添加常用软件或 `.app` / `.exe` 路径。
+            暂无自定义应用，可点击右上角「自动拉取应用」或「新增应用」添加常用软件路径。
           </div>
         ) : (
           <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">

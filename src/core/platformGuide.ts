@@ -33,7 +33,7 @@ export const PLATFORM_GUIDES: Record<GuidePlatform, GuidePlatformSpec> = {
     steps: [
       {
         title: '1. 准备编译环境',
-        detail: '安装 Node.js 18+、Rust (rustup) 以及 Visual Studio C++ 生成工具（含 Windows SDK）。',
+        detail: '安装 Node.js 22.14.0（22 LTS；最低 20.19.0 或 >=22.12.0，见 .nvmrc）、Rust (rustup) 与 Visual Studio C++ 生成工具（含 Windows SDK）。',
       },
       {
         title: '2. 启动开发或打包安装包',
@@ -58,15 +58,17 @@ export const PLATFORM_GUIDES: Record<GuidePlatform, GuidePlatformSpec> = {
         detail: '如 Alt+Space 与其他工具（如 PowerToys Run / uTools）冲突，请先在「设置 → 快捷键」更换为其他组合键。',
       },
     ],
-    commandsTitle: 'Windows 本地运行与打包命令',
+    commandsTitle: 'Windows 本地运行与打包命令（Node 22.14.0+）',
     commands: [
-      'npm install',
-      'npm install -D @tauri-apps/cli',
+      'node -v  # 推荐 v22.14.0 (最低 20.19.0 / >=22.12.0)',
+      'npm install && npm install -D @tauri-apps/cli',
+      'npx tauri icon ./app-icon.png  # 可选：首次打包生成图标',
       'npx tauri dev',
       'npx tauri build',
     ],
     tips: [
       '构建产物位于 src-tauri/target/release/bundle/msi/ 与 nsis/ 目录。',
+      '若此前遇到 esbuild ERESOLVE 冲突，请清理 node_modules 与 package-lock.json 后重试（已对齐 esbuild ^0.28.0）。',
       '开启 Windows 系统深色模式时，界面选择「跟随系统」会自动同步切换。',
     ],
   },
@@ -78,11 +80,11 @@ export const PLATFORM_GUIDES: Record<GuidePlatform, GuidePlatformSpec> = {
     steps: [
       {
         title: '1. 准备编译环境',
-        detail: '在 Mac 上安装 Xcode Command Line Tools（xcode-select --install）、Node.js 18+ 与 Rust 工具链。',
+        detail: '安装 Xcode Command Line Tools（xcode-select --install）、Node.js 22.14.0（22 LTS；最低 20.19.0 或 >=22.12.0，可执行 nvm use）与 Rust (rustup)。',
       },
       {
-        title: '2. 启动开发或打包 .dmg / .app',
-        detail: '执行下方命令运行 macOS 原生窗口，或生成可直接拖拽安装的 .dmg 与 .app 应用包。',
+        title: '2. 安装依赖并打包 .dmg / .app',
+        detail: '仓库已将 esbuild 对齐至 ^0.28.0 修复 npm install ERESOLVE 冲突。执行下方命令即可启动调试或生成 .dmg / .app。',
       },
       {
         title: '3. 授予「辅助功能」权限',
@@ -100,23 +102,26 @@ export const PLATFORM_GUIDES: Record<GuidePlatform, GuidePlatformSpec> = {
       },
       {
         title: '首次打开未签名应用',
-        detail: '若在另一台 Mac 上打开自行编译的 .app 提示“无法验证开发者”，可右键应用选择「打开」或在隐私与安全性中点击「仍要打开」。',
+        detail: '若在另一台 Mac 打开自行编译的 .app 提示“无法验证开发者”或“已损坏”，可右键选择「打开」或执行 xattr -cr "/Applications/Tinycast Mini.app"。',
       },
       {
         title: '系统快捷键避让',
         detail: '若 ⌥Space 与系统输入法或聚焦搜索冲突，可在「设置 → 快捷键」更换唤出热键。',
       },
     ],
-    commandsTitle: 'macOS 本地运行与打包命令',
+    commandsTitle: 'macOS 本地运行与打包命令（Node 22.14.0+）',
     commands: [
       'xcode-select --install',
+      'nvm install 22.14.0 && nvm use  # 最低 20.19.0 或 >=22.12.0',
       'npm install && npm install -D @tauri-apps/cli',
+      'npx tauri icon ./app-icon.png  # 可选：首次打包生成图标',
       'npx tauri dev',
       'npx tauri build',
     ],
     tips: [
       '构建产物位于 src-tauri/target/release/bundle/dmg/ 与 macos/ 目录。',
-      '打包必须在 macOS 环境下完成；如需 Apple Silicon 与 Intel 双架构，可添加 --target universal-apple-darwin。',
+      '如需 Apple Silicon + Intel 通用包，先执行 rustup target add aarch64-apple-darwin x86_64-apple-darwin，再运行 npx tauri build --target universal-apple-darwin。',
+      '若旧缓存触发 ERESOLVE 报错，可先执行 rm -rf node_modules package-lock.json && npm install。',
     ],
   },
   web: {
@@ -152,15 +157,16 @@ export const PLATFORM_GUIDES: Record<GuidePlatform, GuidePlatformSpec> = {
         detail: '在浏览器中整理好的配置可直接导出 Tinycast JSON，再到 Windows 或 macOS 的桌面端「设置 → 导入与导出」中导入恢复。',
       },
     ],
-    commandsTitle: '本地预览开发命令',
+    commandsTitle: '本地预览开发命令（Node 22.14.0+）',
     commands: [
+      'nvm use  # 推荐 Node.js 22.14.0（最低 20.19.0 / >=22.12.0）',
       'npm install',
       'npm run dev',
       'npm run build',
     ],
     tips: [
       '若导入 Raycast 导出的加密 .rayconfig 文件，请先在 Raycast 中导出未加密的 JSON 格式。',
-      '按 Tab 可快速进入 Quick AI 对话，并可在对话顶栏直接切换 Gemini 模型与思考深度。',
+      '按 Tab 可快速进入 Quick AI 对话，并可在「设置 → AI 模型」配置与切换通用模型。',
     ],
   },
 };

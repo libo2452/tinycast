@@ -6,13 +6,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { tauriBridge } from './bridge/tauriBridge';
 import {
-  AI_PRESETS,
-  AIPresetId,
   AISettings,
   DEFAULT_AI_SETTINGS,
-  getAIModel,
-  isValidAIModelId,
-  sanitizeThinkingLevel,
+  getActiveAIModelLabel,
+  sanitizeAISettings,
 } from './core/aiConfig';
 import { CustomAppRecord, resolveCustomAppPath, sanitizeCustomApps } from './core/apps';
 import { ParsedImportBundle } from './core/configIO';
@@ -74,20 +71,6 @@ interface PersistedState {
 function getSystemDark(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return true;
   return window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function sanitizeAISettings(raw: Partial<AISettings> | undefined, fallback: AISettings = DEFAULT_AI_SETTINGS): AISettings {
-  const model = isValidAIModelId(raw?.model) ? raw.model : fallback.model;
-  const thinkingLevel = sanitizeThinkingLevel(model, raw?.thinkingLevel ?? fallback.thinkingLevel);
-  const presetCandidate = raw?.preset;
-  const preset: AIPresetId = AI_PRESETS.some((p) => p.id === presetCandidate)
-    ? (presetCandidate as AIPresetId)
-    : fallback.preset;
-  const customSystemPrompt =
-    typeof raw?.customSystemPrompt === 'string'
-      ? raw.customSystemPrompt.slice(0, 2000)
-      : fallback.customSystemPrompt;
-  return { model, thinkingLevel, preset, customSystemPrompt };
 }
 
 function loadState(): PersistedState {
@@ -521,8 +504,15 @@ export default function App() {
   const handleUpdateAISettings = (patch: Partial<AISettings>) => {
     setSettings((prev) => {
       const nextAI = sanitizeAISettings({ ...prev.ai, ...patch }, prev.ai);
-      if (patch.model && patch.model !== prev.ai.model) {
-        showToast(`已切换 AI 模型：${getAIModel(nextAI.model).name}`);
+      const prevLabel = getActiveAIModelLabel(prev.ai);
+      const nextLabel = getActiveAIModelLabel(nextAI);
+      if (
+        nextAI.activeCustomModelId !== prev.ai.activeCustomModelId &&
+        nextLabel.name !== prevLabel.name
+      ) {
+        showToast(
+          nextLabel.configured ? `已切换 AI 模型：${nextLabel.name}` : '当前未配置通用模型'
+        );
       }
       return { ...prev, ai: nextAI };
     });
@@ -670,6 +660,20 @@ export default function App() {
     showToast(`已添加自定义应用：${record.name}`);
   };
 
+  const handleAddCustomApps = (records: Omit<CustomAppRecord, 'id'>[]) => {
+    if (!records.length) return;
+    const base = Date.now();
+    const additions: CustomAppRecord[] = records.map((record, idx) => ({
+      ...record,
+      id: `app-custom-${base}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+    }));
+    setSettings((prev) => ({
+      ...prev,
+      customApps: [...prev.customApps, ...additions],
+    }));
+    showToast(`已导入 ${additions.length} 个系统应用`);
+  };
+
   const handleUpdateCustomApp = (id: string, record: Omit<CustomAppRecord, 'id'>) => {
     setSettings((prev) => ({
       ...prev,
@@ -787,6 +791,7 @@ export default function App() {
           onUpdateHotkey={handleUpdateHotkey}
           onUpdateAppHotkey={handleUpdateAppHotkey}
           onAddCustomApp={handleAddCustomApp}
+          onAddCustomApps={handleAddCustomApps}
           onUpdateCustomApp={handleUpdateCustomApp}
           onDeleteCustomApp={handleDeleteCustomApp}
           onImportBundle={handleImportBundle}

@@ -25,6 +25,29 @@ test('round-trips Tinycast Mini backup JSON', () => {
           iconKey: 'sparkles',
         },
       ],
+      ai: {
+        activeCustomModelId: 'c-ds',
+        customModels: [
+          {
+            id: 'c-ds',
+            name: 'DeepSeek Chat',
+            baseUrl: 'https://api.deepseek.com/v1',
+            modelId: 'deepseek-chat',
+            temperature: 0.6,
+            maxTokens: 4096,
+          },
+          {
+            id: 'c-bad',
+            name: 'Local Unsafe',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            modelId: 'local',
+            temperature: 0.7,
+            maxTokens: 2048,
+          },
+        ],
+        preset: 'assistant',
+        customSystemPrompt: '',
+      },
       hotkeys: {
         togglePalette: 'Alt+Space',
         clipboardHistory: 'Alt+V',
@@ -52,6 +75,8 @@ test('round-trips Tinycast Mini backup JSON', () => {
   assert.equal(parsed.bundle.settings?.windowGap, 16);
   assert.deepEqual(parsed.bundle.settings?.paletteSize, { width: 840, height: 560 });
   assert.equal(parsed.bundle.settings?.customApps?.[0].name, 'Notion');
+  assert.equal(parsed.bundle.settings?.ai?.customModels.length, 1);
+  assert.equal(parsed.bundle.settings?.ai?.customModels[0].id, 'c-ds');
   assert.equal(parsed.bundle.snippets?.length, 1);
   assert.equal(parsed.bundle.quicklinks?.length, 1);
 });

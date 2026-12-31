@@ -10,10 +10,8 @@
  */
 
 import {
-  AIPresetId,
   AISettings,
-  isValidAIModelId,
-  sanitizeThinkingLevel,
+  sanitizeAISettings,
 } from './aiConfig';
 import { CustomAppRecord, sanitizeCustomApps } from './apps';
 import { sanitizePaletteOffset, sanitizePaletteSize, sanitizePinnedIds } from './paletteWindow';
@@ -328,17 +326,7 @@ function parseSettings(raw: unknown): Partial<ExportableSettings> | undefined {
     out.appHotkeys = parsedAppHk;
   }
   if (obj.ai && typeof obj.ai === 'object') {
-    const rawAi = obj.ai as Record<string, unknown>;
-    const model = isValidAIModelId(rawAi.model) ? rawAi.model : 'gemini-helium';
-    const thinkingLevel = sanitizeThinkingLevel(model, rawAi.thinkingLevel);
-    const validPresets: AIPresetId[] = ['assistant', 'translator', 'coder', 'summarizer', 'custom'];
-    const preset: AIPresetId =
-      typeof rawAi.preset === 'string' && validPresets.includes(rawAi.preset as AIPresetId)
-        ? (rawAi.preset as AIPresetId)
-        : 'assistant';
-    const customSystemPrompt =
-      typeof rawAi.customSystemPrompt === 'string' ? rawAi.customSystemPrompt.slice(0, 2000) : '';
-    out.ai = { model, thinkingLevel, preset, customSystemPrompt };
+    out.ai = sanitizeAISettings(obj.ai as Partial<AISettings>);
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }

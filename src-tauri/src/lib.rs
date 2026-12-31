@@ -120,6 +120,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::launcher::launch_app,
+            commands::launcher::scan_installed_apps,
             commands::launcher::open_url,
             commands::window_mgr::apply_window_layout,
             commands::clipboard::write_clipboard_text,

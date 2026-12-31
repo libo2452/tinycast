@@ -1,15 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, CornerDownLeft, SlidersHorizontal, Sparkles, Square, Trash2 } from 'lucide-react';
 import {
-  AI_MODELS,
   AI_PRESETS,
-  AI_THINKING_LABELS,
-  AIModelId,
   AIPresetId,
   AISettings,
-  getAIModel,
+  getActiveCustomModel,
   resolveSystemInstruction,
-  sanitizeThinkingLevel,
 } from '../../core/aiConfig';
 import { AIMessage } from '../../data/defaults';
 
@@ -58,7 +54,10 @@ function FormattedMessage({ content }: { content: string }) {
               }
               if (trimmed.startsWith('## ')) {
                 return (
-                  <p key={li} className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 mt-2">
+                  <p
+                    key={li}
+                    className="font-semibold text-[13px] text-slate-900 dark:text-slate-100 mt-2"
+                  >
                     {trimmed.slice(3)}
                   </p>
                 );
@@ -70,7 +69,12 @@ function FormattedMessage({ content }: { content: string }) {
                   </p>
                 );
               }
-              return <React.Fragment key={li}>{li > 0 ? '\n' : ''}{line}</React.Fragment>;
+              return (
+                <React.Fragment key={li}>
+                  {li > 0 ? '\n' : ''}
+                  {line}
+                </React.Fragment>
+              );
             })}
           </div>
         );
@@ -96,11 +100,16 @@ export function AIScreen({
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const activeModel = getAIModel(aiSettings.model);
+  const activeCustomModel = getActiveCustomModel(aiSettings);
 
   const sendPrompt = async (rawPrompt: string) => {
     const prompt = rawPrompt.trim();
     if (!prompt || streaming) return;
+
+    if (!activeCustomModel) {
+      setError('尚未配置通用模型，请点击右上角设置按钮添加模型。');
+      return;
+    }
 
     setError(null);
     setDraft('');
@@ -135,8 +144,12 @@ export function AIScreen({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: historyForApi,
-          model: aiSettings.model,
-          thinkingLevel: aiSettings.thinkingLevel,
+          customModel: {
+            baseUrl: activeCustomModel.baseUrl,
+            modelId: activeCustomModel.modelId,
+            temperature: activeCustomModel.temperature,
+            maxTokens: activeCustomModel.maxTokens,
+          },
           systemInstruction: resolveSystemInstruction(aiSettings),
         }),
         signal: controller.signal,
@@ -256,24 +269,32 @@ export function AIScreen({
       <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200/80 dark:border-slate-800/80 text-xs">
         <div className="flex items-center gap-1.5 min-w-0">
           <Sparkles className="w-3.5 h-3.5 shrink-0 text-slate-600 dark:text-slate-300" />
-          <select
-            value={aiSettings.model}
-            onChange={(e) => {
-              const nextModel = e.target.value as AIModelId;
-              onUpdateAISettings({
-                model: nextModel,
-                thinkingLevel: sanitizeThinkingLevel(nextModel, aiSettings.thinkingLevel),
-              });
-            }}
-            aria-label="选择 AI 模型"
-            className="h-7 px-2 rounded-md text-xs font-medium bg-slate-100 text-slate-900 border border-slate-200/80 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-700/80 dark:hover:bg-slate-700/80 outline-none cursor-pointer shrink-0"
-          >
-            {AI_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.shortName}
-              </option>
-            ))}
-          </select>
+          {aiSettings.customModels.length > 0 ? (
+            <select
+              value={activeCustomModel?.id ?? ''}
+              onChange={(e) =>
+                onUpdateAISettings({
+                  activeCustomModelId: e.target.value,
+                })
+              }
+              aria-label="选择 AI 模型"
+              className="h-7 px-2 rounded-md text-xs font-medium bg-slate-100 text-slate-900 border border-slate-200/80 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-700/80 dark:hover:bg-slate-700/80 outline-none cursor-pointer shrink-0 max-w-[160px]"
+            >
+              {aiSettings.customModels.map((cm) => (
+                <option key={cm.id} value={cm.id}>
+                  {cm.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAISettings}
+              className="h-7 px-2.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700 border border-dashed border-slate-300 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+            >
+              去配置模型
+            </button>
+          )}
           <select
             value={aiSettings.preset}
             onChange={(e) => onUpdateAISettings({ preset: e.target.value as AIPresetId })}
@@ -286,9 +307,11 @@ export function AIScreen({
               </option>
             ))}
           </select>
-          <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap pl-1">
-            思考：{AI_THINKING_LABELS[aiSettings.thinkingLevel]}
-          </span>
+          {activeCustomModel && (
+            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap pl-1">
+              温度：{activeCustomModel.temperature}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {messages.length > 0 && (
@@ -326,7 +349,9 @@ export function AIScreen({
                 在命令面板中直接提问、总结或翻译
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                当前使用 {activeModel.name}（思考：{AI_THINKING_LABELS[aiSettings.thinkingLevel]}）；在主搜索栏输入内容后按 Tab 可直接带入提问。
+                {activeCustomModel
+                  ? `当前使用 ${activeCustomModel.name}（${activeCustomModel.modelId}）；在主搜索栏输入内容后按 Tab 可直接带入提问。`
+                  : '尚未配置通用模型，点击上方「去配置模型」添加 OpenAI 兼容服务（并在服务端配置 CUSTOM_AI_API_KEY）。'}
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
