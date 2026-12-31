@@ -129,10 +129,107 @@ export const tauriBridge = {
     return false;
   },
 
-  async openExternalUrl(url: string): Promise<{ ok: boolean; via: string }> {
-    const res = await invokeIfTauri<boolean>('open_url', { url });
-    if (res !== null) return { ok: res, via: 'tauri-shell' };
-    return { ok: true, via: 'preview' };
+  async pasteText(
+    text: string,
+    hideBeforePaste = true
+  ): Promise<{ copied: boolean; pasted: boolean; fallbackReason?: string; via: string }> {
+    if (isTauriRuntime()) {
+      try {
+        const res = await invokeIfTauri<{
+          copied: boolean;
+          pasted: boolean;
+          fallbackReason?: string | null;
+        }>('paste_to_frontmost', { text, hideBeforePaste });
+        if (res !== null) {
+          return {
+            copied: Boolean(res.copied),
+            pasted: Boolean(res.pasted),
+            fallbackReason: res.fallbackReason ?? undefined,
+            via: 'tauri-rust',
+          };
+        }
+      } catch (err) {
+        return {
+          copied: false,
+          pasted: false,
+          fallbackReason: err instanceof Error ? err.message : String(err),
+          via: 'tauri-rust',
+        };
+      }
+    }
+    const copied = await this.copyText(text);
+    return { copied, pasted: false, via: 'preview' };
+  },
+
+  async setClipboardWatcherEnabled(enabled: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeIfTauri<boolean>('set_clipboard_watcher_enabled', { enabled });
+    } catch {
+      // Ignore watcher toggle failures in restricted environments
+    }
+  },
+
+  async readSelectedText(): Promise<{ text: string; error?: string; via: string }> {
+    if (isTauriRuntime()) {
+      try {
+        const res = await invokeIfTauri<string>('read_selected_text');
+        return { text: typeof res === 'string' ? res : '', via: 'tauri-rust' };
+      } catch (err) {
+        return {
+          text: '',
+          error: err instanceof Error ? err.message : String(err),
+          via: 'tauri-rust',
+        };
+      }
+    }
+    const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() ?? '' : '';
+    return { text: sel, via: 'browser-selection' };
+  },
+
+  async setTrayTitle(title: string | null, status?: 'idle' | 'running' | 'paused'): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeIfTauri<void>('set_tray_title', { title, status });
+    } catch {
+      // Ignore tray title failures on unsupported desktops
+    }
+  },
+
+  async openExternalUrl(url: string): Promise<{ ok: boolean; via: string; error?: string }> {
+    const cleanUrl = url.trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      return { ok: false, via: 'validation', error: '仅支持 http:// 或 https:// 链接' };
+    }
+    if (isTauriRuntime()) {
+      try {
+        const res = await invokeIfTauri<boolean>('open_url', { url: cleanUrl });
+        return { ok: Boolean(res), via: 'tauri-shell' };
+      } catch (err) {
+        return {
+          ok: false,
+          via: 'tauri-shell',
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = cleanUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      return { ok: true, via: 'browser-link' };
+    } catch (err) {
+      return {
+        ok: false,
+        via: 'browser-link',
+        error: err instanceof Error ? err.message : '浏览器阻止了新标签页跳转',
+      };
+    }
   },
 
   async hidePalette(): Promise<void> {
@@ -150,11 +247,66 @@ export const tauriBridge = {
     return res !== null ? res : false;
   },
 
+  async clearGlobalHotkeys(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeIfTauri<void>('clear_global_hotkeys');
+    } catch {
+      // Ignore transient unregister errors while recording a shortcut
+    }
+  },
+
   async syncGlobalHotkeys(
-    bindings: { id: string; combo: string; targetPath?: string }[]
-  ): Promise<{ ok: boolean; count: number; via: string }> {
-    const res = await invokeIfTauri<number>('sync_global_hotkeys', { bindings });
-    if (res !== null) return { ok: true, count: res, via: 'tauri-rust' };
-    return { ok: true, count: bindings.length, via: 'preview' };
+    bindings: { id: string; combo: string; targetPath?: string }[],
+    windowGap?: number
+  ): Promise<{
+    ok: boolean;
+    count: number;
+    failed: { id: string; combo: string; reason: string }[];
+    via: string;
+  }> {
+    if (!isTauriRuntime()) {
+      return { ok: true, count: bindings.length, failed: [], via: 'preview' };
+    }
+    try {
+      const res = await invokeIfTauri<{
+        registered: number;
+        failed: { id: string; combo: string; reason: string }[];
+      }>('sync_global_hotkeys', { bindings, windowGap });
+      if (res !== null) {
+        return {
+          ok: res.failed.length === 0,
+          count: res.registered,
+          failed: Array.isArray(res.failed) ? res.failed : [],
+          via: 'tauri-rust',
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        count: 0,
+        failed: [
+          {
+            id: 'global',
+            combo: '',
+            reason: err instanceof Error ? err.message : String(err),
+          },
+        ],
+        via: 'tauri-rust',
+      };
+    }
+    return { ok: true, count: 0, failed: [], via: 'preview' };
+  },
+
+  onNativeEvent(listener: (event: string, payload: unknown) => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ event?: string; payload?: unknown }>).detail;
+      if (detail && typeof detail.event === 'string') {
+        listener(detail.event, detail.payload);
+      }
+    };
+    window.addEventListener('tinycast:ipc', handler);
+    return () => window.removeEventListener('tinycast:ipc', handler);
   },
 };

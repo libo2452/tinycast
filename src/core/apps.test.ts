@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  filterVisibleApps,
   inferAppMeta,
   markExistingScannedApps,
+  moveIdInOrder,
+  orderAppsByIds,
   resolveCustomAppPath,
   sanitizeCustomApps,
+  sanitizeStringIdList,
   scannedToCustomAppRecord,
   validateCustomAppDraft,
 } from './apps';
@@ -137,4 +141,21 @@ test('markExistingScannedApps and scannedToCustomAppRecord dedupe and map platfo
   });
   assert.equal(winRecord.windowsPath.endsWith('WeChat.lnk'), true);
   assert.equal(winRecord.macosPath, '');
+});
+
+test('orderAppsByIds, filterVisibleApps, sanitizeStringIdList, and moveIdInOrder work cleanly', () => {
+  assert.deepEqual(sanitizeStringIdList(['a', ' a ', '', 'b', 42]), ['a', 'b']);
+
+  const apps = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepEqual(
+    orderAppsByIds(apps, ['c', 'a']).map((x) => x.id),
+    ['c', 'a', 'b']
+  );
+  assert.deepEqual(
+    filterVisibleApps(apps, ['b']).map((x) => x.id),
+    ['a', 'c']
+  );
+  assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], [], 'c', 'up'), ['a', 'c', 'b']);
+  assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], ['c', 'a', 'b'], 'c', 'up'), ['c', 'a', 'b']);
+  assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], ['c', 'a', 'b'], 'a', 'down'), ['c', 'b', 'a']);
 });

@@ -3,10 +3,14 @@ import {
   Clipboard,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   FileJson,
   HelpCircle,
   Keyboard,
   LayoutGrid,
+  Loader2,
+  Lock,
   Monitor,
   Moon,
   Sliders,
@@ -23,6 +27,13 @@ import {
   ParsedImportBundle,
 } from '../core/configIO';
 import {
+  decodeUnencryptedRayconfig,
+  decryptRayconfig,
+  detectRayconfigFormat,
+  getRayconfigFormatLabel,
+  RayconfigFormat,
+} from '../core/rayconfig';
+import {
   findHotkeyConflict,
   formatHotkeyEvent,
 } from '../core/hotkeys';
@@ -37,7 +48,7 @@ import {
   SettingsTab,
   TinycastSettings,
 } from '../data/defaults';
-import { tauriBridge } from '../bridge/tauriBridge';
+import { isTauriRuntime, tauriBridge } from '../bridge/tauriBridge';
 import { AIModelSettingsPanel } from './AIModelSettingsPanel';
 import { AppsManagerPanel } from './AppsManagerPanel';
 import { KeyCap } from './KeyCap';
@@ -63,9 +74,15 @@ interface SettingsModalProps {
   onAddCustomApps: (records: Omit<CustomAppRecord, 'id'>[]) => void;
   onUpdateCustomApp: (id: string, record: Omit<CustomAppRecord, 'id'>) => void;
   onDeleteCustomApp: (id: string) => void;
+  onToggleHideApp: (id: string) => void;
+  onMoveAppOrder: (id: string, direction: 'up' | 'down') => void;
+  onSetHiddenAppIds: (ids: string[]) => void;
+  onClearUsageStats: () => void;
   onImportBundle: (bundle: ParsedImportBundle, mode: 'merge' | 'replace') => void;
   onResetAll: () => void;
   onClose: () => void;
+  hotkeySyncErrors?: Record<string, string>;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 const NAV_ITEMS: { id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -82,6 +99,7 @@ const NAV_ITEMS: { id: SettingsTab; label: string; icon: React.ComponentType<{ c
 const HOTKEY_LABELS: { key: keyof HotkeyBindings; label: string; desc: string }[] = [
   { key: 'togglePalette', label: '唤出命令面板', desc: '全局显示或隐藏主搜索框' },
   { key: 'clipboardHistory', label: '剪贴板历史', desc: '直达剪贴板检索界面' },
+  { key: 'translateSelection', label: '划词翻译', desc: '读取当前选中文字并调用 AI 翻译' },
   { key: 'windowLeftHalf', label: '窗口左半屏', desc: '将当前前台窗口贴靠左侧' },
   { key: 'windowRightHalf', label: '窗口右半屏', desc: '将当前前台窗口贴靠右侧' },
   { key: 'windowMaximize', label: '窗口最大化', desc: '铺满可用工作区（保留间距）' },
@@ -125,9 +143,15 @@ export function SettingsModal({
   onAddCustomApps,
   onUpdateCustomApp,
   onDeleteCustomApp,
+  onToggleHideApp,
+  onMoveAppOrder,
+  onSetHiddenAppIds,
+  onClearUsageStats,
   onImportBundle,
   onResetAll,
   onClose,
+  hotkeySyncErrors = {},
+  onRecordingChange,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [recordingTarget, setRecordingTarget] = useState<RecordingTarget>(null);
@@ -137,11 +161,43 @@ export function SettingsModal({
   const [importPreview, setImportPreview] = useState<ParsedImportBundle | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importDoneMsg, setImportDoneMsg] = useState<string | null>(null);
+  const [pendingEncryptedFile, setPendingEncryptedFile] = useState<{
+    name: string;
+    bytes: Uint8Array;
+    format: RayconfigFormat;
+  } | null>(null);
+  const [rayconfigPassword, setRayconfigPassword] = useState('');
+  const [showRayconfigPassword, setShowRayconfigPassword] = useState(false);
+  const [decrypting, setDecrypting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    onRecordingChange?.(Boolean(recordingTarget));
+    return () => {
+      onRecordingChange?.(false);
+    };
+  }, [onRecordingChange, recordingTarget]);
+
+  const applyRecordedKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    if (!recordingTarget) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      applyRecordedKey.current(e);
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+  }, [recordingTarget]);
+
+  const clearPendingEncrypted = () => {
+    setPendingEncryptedFile(null);
+    setRayconfigPassword('');
+    setShowRayconfigPassword(false);
+    setDecrypting(false);
+  };
 
   const handleParseText = (raw: string, fileName = '') => {
     setImportDoneMsg(null);
@@ -155,16 +211,54 @@ export function SettingsModal({
     setImportPreview(res.bundle);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : '';
-      handleParseText(text, file.name);
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    if (!file) return;
+
+    setImportDoneMsg(null);
+    setImportPreview(null);
+    setImportError(null);
+    clearPendingEncrypted();
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const format = detectRayconfigFormat(bytes);
+
+      const decoded = await decodeUnencryptedRayconfig(bytes);
+      if (decoded.ok) {
+        handleParseText(decoded.text, file.name);
+        return;
+      }
+
+      if (decoded.code === 'password-required') {
+        setPendingEncryptedFile({ name: file.name, bytes, format });
+        return;
+      }
+
+      setImportError(decoded.error);
+    } catch {
+      setImportError('读取文件失败，请重试。');
+    }
+  };
+
+  const handleDecryptPendingFile = async () => {
+    if (!pendingEncryptedFile || !rayconfigPassword) return;
+    setDecrypting(true);
+    setImportError(null);
+    try {
+      const decoded = await decryptRayconfig(pendingEncryptedFile.bytes, rayconfigPassword);
+      if (!decoded.ok) {
+        setImportError(decoded.error);
+        return;
+      }
+      const fileName = pendingEncryptedFile.name;
+      clearPendingEncrypted();
+      handleParseText(decoded.text, fileName);
+    } finally {
+      setDecrypting(false);
+    }
   };
 
   const handleConfirmImport = () => {
@@ -177,14 +271,24 @@ export function SettingsModal({
 
   const dateStamp = new Date().toISOString().slice(0, 10);
 
+  const isNative = isTauriRuntime();
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-xs pointer-events-auto"
+      className={`fixed inset-0 z-50 flex items-center justify-center pointer-events-auto ${
+        isNative ? 'p-0 bg-transparent' : 'p-4 bg-slate-950/45 backdrop-blur-xs'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Tinycast 设置"
     >
-      <div className="animate-palette-in w-full max-w-2xl h-[560px] max-h-[90vh] rounded-2xl overflow-hidden flex flex-col sm:flex-row bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200 dark:border-slate-700/80 shadow-2xl">
+      <div
+        className={`w-full overflow-hidden flex flex-col sm:flex-row bg-white/97 dark:bg-slate-900/97 backdrop-blur-xl border border-slate-200 dark:border-slate-700/80 ${
+          isNative
+            ? 'h-full rounded-2xl'
+            : 'animate-palette-in max-w-2xl h-[560px] max-h-[90vh] rounded-2xl shadow-2xl'
+        }`}
+      >
         {/* Sidebar */}
         <aside className="sm:w-48 shrink-0 p-3 border-b sm:border-b-0 sm:border-r border-slate-200/80 dark:border-slate-800/80 flex sm:flex-col gap-1 overflow-x-auto bg-slate-50/70 dark:bg-slate-950/40">
           <div className="hidden sm:flex items-center justify-between px-2.5 pb-2.5 mb-1 border-b border-slate-200/70 dark:border-slate-800/70">
@@ -329,6 +433,23 @@ export function SettingsModal({
                   <span className="text-xs font-mono text-slate-600 dark:text-slate-400">IPC v2</span>
                 </div>
 
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">常用排序记录</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      已记录 {Object.keys(settings.usageStats).length} 项使用频率（高频应用与命令自动靠前）
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={Object.keys(settings.usageStats).length === 0}
+                    onClick={onClearUsageStats}
+                    className="h-8 px-3 rounded-lg text-xs font-medium border border-slate-300 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    清除记录
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className="text-xs font-medium text-slate-900 dark:text-slate-100">重置本地数据</p>
@@ -351,12 +472,17 @@ export function SettingsModal({
               <AppsManagerPanel
                 builtInApps={builtInApps}
                 customApps={customApps}
+                hiddenAppIds={settings.hiddenAppIds}
+                appOrder={settings.appOrder}
                 appHotkeys={settings.appHotkeys}
                 resolvedPlatform={resolvedPlatform}
                 onAddCustomApp={onAddCustomApp}
                 onAddCustomApps={onAddCustomApps}
                 onUpdateCustomApp={onUpdateCustomApp}
                 onDeleteCustomApp={onDeleteCustomApp}
+                onToggleHideApp={onToggleHideApp}
+                onMoveAppOrder={onMoveAppOrder}
+                onSetHiddenAppIds={onSetHiddenAppIds}
                 onGoToHotkeys={() => setTab('hotkeys')}
               />
             )}
@@ -391,8 +517,8 @@ export function SettingsModal({
                   })),
               ];
 
-              const handleRecordKeyDown = (
-                e: React.KeyboardEvent,
+              const handleRecordEvent = (
+                e: KeyboardEvent,
                 target: NonNullable<RecordingTarget>
               ) => {
                 e.preventDefault();
@@ -441,6 +567,12 @@ export function SettingsModal({
                 setRecordingTarget(null);
               };
 
+              applyRecordedKey.current = (ev: KeyboardEvent) => {
+                if (recordingTarget) {
+                  handleRecordEvent(ev, recordingTarget);
+                }
+              };
+
               return (
                 <div className="space-y-4">
                   <div className="space-y-1.5">
@@ -462,6 +594,7 @@ export function SettingsModal({
                       {HOTKEY_LABELS.map(({ key, label, desc }) => {
                         const isRecording =
                           recordingTarget?.kind === 'system' && recordingTarget.key === key;
+                        const syncError = hotkeySyncErrors[`sys:${key}`];
                         return (
                           <div
                             key={key}
@@ -470,6 +603,11 @@ export function SettingsModal({
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-slate-900 dark:text-slate-100">{label}</p>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">{desc}</p>
+                              {syncError && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                                  {syncError}
+                                </p>
+                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
@@ -479,13 +617,11 @@ export function SettingsModal({
                                   setHotkeyWarning(null);
                                   setRecordingTarget(isRecording ? null : { kind: 'system', key });
                                 }}
-                                onKeyDown={(e) => {
-                                  if (!isRecording) return;
-                                  handleRecordKeyDown(e, { kind: 'system', key });
-                                }}
                                 className={`h-7 px-2.5 rounded-lg text-xs font-mono whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                                   isRecording
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                    : syncError
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                                 }`}
                               >
@@ -510,6 +646,7 @@ export function SettingsModal({
                         const combo = settings.appHotkeys[app.id] || '';
                         const isRecording =
                           recordingTarget?.kind === 'app' && recordingTarget.appId === app.id;
+                        const syncError = hotkeySyncErrors[`app:${app.id}`];
                         return (
                           <div
                             key={app.id}
@@ -522,6 +659,11 @@ export function SettingsModal({
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                 {app.category} · {app.path}
                               </p>
+                              {syncError && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                                  {syncError}
+                                </p>
+                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
@@ -534,13 +676,11 @@ export function SettingsModal({
                                     isRecording ? null : { kind: 'app', appId: app.id }
                                   );
                                 }}
-                                onKeyDown={(e) => {
-                                  if (!isRecording) return;
-                                  handleRecordKeyDown(e, { kind: 'app', appId: app.id });
-                                }}
                                 className={`h-7 px-2.5 rounded-lg text-xs font-mono whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                                   isRecording
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                    : syncError
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                                     : combo
                                     ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                                     : 'border border-dashed border-slate-300 text-slate-500 hover:text-slate-900 hover:border-slate-400 dark:border-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
@@ -579,6 +719,64 @@ export function SettingsModal({
 
             {tab === 'clipboard' && (
               <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">回车默认动作</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      适用于剪贴板历史、文本片段与 Emoji（macOS 自动粘贴需辅助功能权限）
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0">
+                    {(
+                      [
+                        ['paste', '粘贴回窗口'],
+                        ['copy', '仅复制'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onUpdate({ pasteBehavior: mode })}
+                        className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          settings.pasteBehavior === mode
+                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
+                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">后台监听系统剪贴板</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      桌面端自动记录新复制的文本、代码与链接（自动去重）
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.clipboardWatcherEnabled}
+                    onClick={() =>
+                      onUpdate({ clipboardWatcherEnabled: !settings.clipboardWatcherEnabled })
+                    }
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                      settings.clipboardWatcherEnabled
+                        ? 'bg-slate-900 dark:bg-slate-100'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white dark:bg-slate-900 shadow-xs transition-transform ${
+                        settings.clipboardWatcherEnabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
                   <div>
                     <p className="text-xs font-medium text-slate-900 dark:text-slate-100">最大保留条数</p>
@@ -610,7 +808,7 @@ export function SettingsModal({
                     role="switch"
                     aria-checked={settings.autoCloseOnRun}
                     onClick={() => onUpdate({ autoCloseOnRun: !settings.autoCloseOnRun })}
-                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer ${
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
                       settings.autoCloseOnRun ? 'bg-slate-900 dark:bg-slate-100' : 'bg-slate-300 dark:bg-slate-700'
                     }`}
                   >
@@ -674,7 +872,7 @@ export function SettingsModal({
                         导入配置（支持 Tinycast & Raycast 导出格式）
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        支持 Raycast Snippets JSON、Quicklinks JSON、组合 JSON 以及本应用备份（自动转换 {'{argument}'} 占位符）。
+                        支持加密的 Raycast <code className="font-mono">.rayconfig</code>（本地密码解密，兼容 RAYCFG3 与旧版格式）、未加密 gzip 配置、Snippets/Quicklinks JSON 及本应用备份。
                       </p>
                     </div>
                   </div>
@@ -743,6 +941,75 @@ export function SettingsModal({
                       解析粘贴内容
                     </button>
                   </div>
+
+                  {pendingEncryptedFile && (
+                    <div className="rounded-xl p-3 bg-slate-100/90 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Lock className="w-3.5 h-3.5 shrink-0 text-slate-700 dark:text-slate-300" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {pendingEncryptedFile.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {getRayconfigFormatLabel(pendingEncryptedFile.format)} · 解密完全在本地完成，密码不会保存或上传
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearPendingEncrypted();
+                            setImportError(null);
+                          }}
+                          aria-label="取消解锁"
+                          className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200 dark:hover:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type={showRayconfigPassword ? 'text' : 'password'}
+                            value={rayconfigPassword}
+                            onChange={(e) => setRayconfigPassword(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && rayconfigPassword && !decrypting) {
+                                e.preventDefault();
+                                void handleDecryptPendingFile();
+                              }
+                            }}
+                            placeholder="输入 Raycast 导出密码"
+                            aria-label="Raycast 导出密码"
+                            autoFocus
+                            className="w-full h-8 pl-2.5 pr-8 rounded-lg text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:border-slate-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRayconfigPassword((v) => !v)}
+                            aria-label={showRayconfigPassword ? '隐藏密码' : '显示密码'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            {showRayconfigPassword ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDecryptPendingFile()}
+                          disabled={!rayconfigPassword || decrypting}
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer"
+                        >
+                          {decrypting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>{decrypting ? '解密中…' : '解密并预览'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {importError && (
                     <div className="rounded-xl px-3 py-2 text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60">

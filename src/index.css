@@ -22,6 +22,12 @@
   .dark body {
     letter-spacing: 0.01em;
   }
+
+  html.tauri-native,
+  html.tauri-native body,
+  html.tauri-native #root {
+    background: transparent;
+  }
 }
 
 .font-display {

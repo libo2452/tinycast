@@ -11,6 +11,7 @@ import {
   Globe,
   GripHorizontal,
   HelpCircle,
+  Languages,
   LayoutGrid,
   Link2,
   Monitor,
@@ -23,6 +24,7 @@ import {
   Sparkles,
   Sun,
   Terminal,
+  Timer,
   Type,
   Zap,
 } from 'lucide-react';
@@ -38,8 +40,8 @@ import {
   partitionPinnedItems,
 } from '../core/paletteWindow';
 import { formatHotkeyForPlatform, ResolvedPlatform } from '../core/platform';
-import { rankSearchItems, SearchableItem } from '../core/search';
-import { SnippetRecord } from '../core/snippets';
+import { matchInlineQuicklink, rankSearchItems, SearchableItem } from '../core/search';
+import { expandQuicklinkUrl, SnippetRecord } from '../core/snippets';
 import { WindowLayoutAction } from '../core/windowLayout';
 import {
   AIMessage,
@@ -52,13 +54,23 @@ import {
   SettingsTab,
   TinycastSettings,
 } from '../data/defaults';
+import {
+  formatMenuBarBadge,
+  PomodoroConfig,
+  PomodoroIntervalType,
+  PomodoroSessionRecord,
+  PomodoroState,
+} from '../core/pomodoro';
+import { TranslationRecord } from '../core/translate';
 import { KeyCap } from './KeyCap';
 import { AIScreen } from './screens/AIScreen';
 import { ClipboardScreen } from './screens/ClipboardScreen';
 import { EmojiScreen } from './screens/EmojiScreen';
 import { NotesScreen } from './screens/NotesScreen';
+import { PomodoroScreen } from './screens/PomodoroScreen';
 import { QuicklinksScreen } from './screens/QuicklinksScreen';
 import { SnippetsScreen } from './screens/SnippetsScreen';
+import { TranslateScreen } from './screens/TranslateScreen';
 import { WindowsScreen } from './screens/WindowsScreen';
 
 interface RootRow extends SearchableItem {
@@ -115,6 +127,27 @@ interface CommandPaletteProps {
   onUpdateNote: (id: string, patch: Partial<Pick<NoteRecord, 'title' | 'content'>>) => void;
   onDeleteNote: (id: string) => void;
   onCopyEmoji: (emoji: EmojiEntry) => void;
+  onRecordUsage: (id: string) => void;
+  // Pomodoro
+  pomodoroState: PomodoroState;
+  pomodoroHistory: PomodoroSessionRecord[];
+  onPomodoroStart: (options?: { type?: PomodoroIntervalType; durationMinutes?: number; label?: string }) => void;
+  onPomodoroPause: () => void;
+  onPomodoroResume: () => void;
+  onPomodoroStop: () => void;
+  onPomodoroSkipNext: () => void;
+  onPomodoroUpdateLabel: (label: string) => void;
+  onPomodoroUpdateConfig: (patch: Partial<PomodoroConfig>) => void;
+  onPomodoroClearHistory: () => void;
+  // Translate
+  pendingTranslateText: string | null;
+  translationHistory: TranslationRecord[];
+  onConsumePendingTranslateText: () => void;
+  onAddTranslationHistory: (record: TranslationRecord) => void;
+  onClearTranslationHistory: () => void;
+  onOutputTranslatedText: (text: string, label: string, options?: { forcePaste?: boolean }) => void;
+  onSaveTranslationAsSnippet: (snippet: Omit<SnippetRecord, 'id'>) => void;
+  onTriggerTranslateSelection: () => void;
 }
 
 function AppGlyph({ iconKey }: { iconKey: AppEntry['iconKey'] }) {
@@ -142,6 +175,8 @@ function AppGlyph({ iconKey }: { iconKey: AppEntry['iconKey'] }) {
 const SCREEN_TITLES: Record<PaletteScreen, { title: string; placeholder: string }> = {
   root: { title: '搜索', placeholder: '搜索应用、命令、布局、输入算式，或按 Tab 问 AI…' },
   ai: { title: 'Quick AI', placeholder: '在下方输入框继续提问或追问…' },
+  translate: { title: 'AI 翻译', placeholder: '输入待翻译文本，或用快捷键划词翻译…' },
+  pomodoro: { title: '番茄计时', placeholder: '输入本次专注任务名称，回车开始计时…' },
   clipboard: { title: '剪贴板历史', placeholder: '搜索剪贴板内容或来源应用…' },
   snippets: { title: '文本片段', placeholder: '搜索片段名称或触发词…' },
   windows: { title: '窗口管理', placeholder: '搜索分屏布局（如 left / half / max）…' },
@@ -196,9 +231,29 @@ export function CommandPalette({
   onUpdateNote,
   onDeleteNote,
   onCopyEmoji,
+  onRecordUsage,
+  pomodoroState,
+  pomodoroHistory,
+  onPomodoroStart,
+  onPomodoroPause,
+  onPomodoroResume,
+  onPomodoroStop,
+  onPomodoroSkipNext,
+  onPomodoroUpdateLabel,
+  onPomodoroUpdateConfig,
+  onPomodoroClearHistory,
+  pendingTranslateText,
+  translationHistory,
+  onConsumePendingTranslateText,
+  onAddTranslationHistory,
+  onClearTranslationHistory,
+  onOutputTranslatedText,
+  onSaveTranslationAsSnippet,
+  onTriggerTranslateSelection,
 }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -291,6 +346,19 @@ export function CommandPalette({
     [screen, query]
   );
 
+  const inlineQuicklink = useMemo(
+    () => (screen === 'root' ? matchInlineQuicklink(query, quicklinks) : null),
+    [screen, query, quicklinks]
+  );
+
+  const inlineQuicklinkUrl = useMemo(
+    () =>
+      inlineQuicklink
+        ? expandQuicklinkUrl(inlineQuicklink.quicklink.urlTemplate, inlineQuicklink.arg)
+        : '',
+    [inlineQuicklink]
+  );
+
   const rootRows = useMemo<RootRow[]>(() => {
     const themeLabel =
       settings.theme === 'system'
@@ -310,6 +378,28 @@ export function CommandPalette({
         categoryWeight: 50,
         icon: <Sparkles className="w-4 h-4 text-slate-700 dark:text-slate-200" />,
         run: () => onNavigate('ai'),
+      },
+      {
+        id: 'cmd-translate',
+        title: 'AI Translate · 翻译与划词',
+        subtitle: '调用当前通用模型进行多语言翻译，支持划词抓取',
+        keywords: ['translate', 'translation', 'dictionary', 'selection', '翻译', '划词', '中译英', '英译中'],
+        group: '核心工具',
+        shortcut: settings.hotkeys.translateSelection,
+        categoryWeight: 46,
+        icon: <Languages className="w-4 h-4 text-slate-700 dark:text-slate-200" />,
+        run: () => onTriggerTranslateSelection(),
+      },
+      {
+        id: 'cmd-pomodoro',
+        title: 'Pomodoro · 番茄计时',
+        subtitle: formatMenuBarBadge(pomodoroState) || `专注 ${settings.pomodoro.focusMinutes}m · 短休 ${settings.pomodoro.shortBreakMinutes}m · 长休 ${settings.pomodoro.longBreakMinutes}m`,
+        keywords: ['pomodoro', 'timer', 'focus', 'break', 'clock', '番茄', '计时', '专注', '倒计时', '休息'],
+        group: '核心工具',
+        hint: pomodoroState.status === 'running' ? '进行中' : pomodoroState.status === 'paused' ? '已暂停' : '命令',
+        categoryWeight: 44,
+        icon: <Timer className="w-4 h-4 text-slate-700 dark:text-slate-200" />,
+        run: () => onNavigate('pomodoro'),
       },
       {
         id: 'cmd-clipboard',
@@ -435,7 +525,10 @@ export function CommandPalette({
         shortcut: boundHotkey || undefined,
         categoryWeight: 10,
         icon: <AppGlyph iconKey={app.iconKey} />,
-        run: () => onLaunchApp(app),
+        run: () => {
+          onRecordUsage(app.id);
+          onLaunchApp(app);
+        },
       });
     }
 
@@ -444,12 +537,19 @@ export function CommandPalette({
         id: ql.id,
         title: ql.name,
         subtitle: ql.urlTemplate,
-        keywords: [ql.keyword, 'quicklink', 'open'],
+        keywords: [ql.keyword, 'quicklink', 'open', '快捷链接', '打开'],
         group: '快捷链接',
-        hint: ql.keyword,
+        hint: ql.needsArg ? `${ql.keyword} 空格 + 参数` : '直接打开',
         categoryWeight: 8,
         icon: <Link2 className="w-4 h-4 text-slate-600 dark:text-slate-300" />,
-        run: () => onNavigate('quicklinks'),
+        run: () => {
+          onRecordUsage(ql.id);
+          if (!ql.needsArg) {
+            onLaunchQuicklink(ql.urlTemplate, ql.name);
+          } else {
+            onNavigate('quicklinks');
+          }
+        },
       });
     }
 
@@ -538,22 +638,33 @@ export function CommandPalette({
     onApplyWindowLayout,
     onCycleTheme,
     onLaunchApp,
+    onLaunchQuicklink,
     onNavigate,
     onOpenSettings,
+    onRecordUsage,
+    onTriggerTranslateSelection,
+    pomodoroState,
     quicklinks,
     resolvedTheme,
     settings.hotkeys.clipboardHistory,
     settings.hotkeys.openSettings,
+    settings.hotkeys.translateSelection,
     settings.hotkeys.windowLeftHalf,
     settings.hotkeys.windowMaximize,
     settings.hotkeys.windowRightHalf,
     settings.appHotkeys,
     settings.ai,
+    settings.pomodoro.focusMinutes,
+    settings.pomodoro.longBreakMinutes,
+    settings.pomodoro.shortBreakMinutes,
     settings.theme,
     snippets.length,
   ]);
 
-  const rankedRows = useMemo(() => rankSearchItems(rootRows, query), [rootRows, query]);
+  const rankedRows = useMemo(
+    () => rankSearchItems(rootRows, query, settings.usageStats),
+    [rootRows, query, settings.usageStats]
+  );
   const pinnedSet = useMemo(() => new Set(settings.pinnedIds), [settings.pinnedIds]);
 
   const grouped = useMemo(() => {
@@ -581,6 +692,14 @@ export function CommandPalette({
     setSelectedIndex(0);
   }, [query, screen]);
 
+  useEffect(() => {
+    if (screen !== 'root') return;
+    const row = flatRows[selectedIndex];
+    if (row) {
+      rowRefs.current[row.id]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [flatRows, screen, selectedIndex]);
+
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (screen !== 'root') return;
     if (e.key === 'Tab') {
@@ -602,21 +721,31 @@ export function CommandPalette({
       setSelectedIndex((i) => (i - 1 + flatRows.length) % flatRows.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
+      if (inlineQuicklink) {
+        onRecordUsage(inlineQuicklink.quicklink.id);
+        onLaunchQuicklink(inlineQuicklinkUrl, inlineQuicklink.quicklink.name);
+        return;
+      }
       if (calcResult) {
         onCopyText(String(calcResult.result), `已复制计算结果：${calcResult.result}`);
         return;
       }
       const target = flatRows[selectedIndex];
-      if (target) target.run();
+      if (target) {
+        onRecordUsage(target.id);
+        target.run();
+      }
     }
   };
 
   if (!open) return null;
 
-  const isMoved = settings.paletteOffset.x !== 0 || settings.paletteOffset.y !== 0;
+  const isNative = isTauriRuntime();
+  const isMoved = !isNative && (settings.paletteOffset.x !== 0 || settings.paletteOffset.y !== 0);
   const isResized =
-    settings.paletteSize.width !== DEFAULT_PALETTE_SIZE.width ||
-    settings.paletteSize.height !== DEFAULT_PALETTE_SIZE.height;
+    !isNative &&
+    (settings.paletteSize.width !== DEFAULT_PALETTE_SIZE.width ||
+      settings.paletteSize.height !== DEFAULT_PALETTE_SIZE.height);
   const useFixedHeight = screen === 'root' && !(calcResult && grouped.length === 0);
   let runningIndex = -1;
 
@@ -626,23 +755,29 @@ export function CommandPalette({
       aria-label="Tinycast 命令面板"
       data-testid="command-palette"
       data-pinned={settings.paletteAlwaysOnTop ? 'true' : 'false'}
-      style={{
-        transform: `translate3d(${settings.paletteOffset.x}px, ${settings.paletteOffset.y}px, 0)`,
-        width: `min(${settings.paletteSize.width}px, 100%)`,
-        height: useFixedHeight ? `${settings.paletteSize.height}px` : undefined,
-      }}
+      style={
+        isNative
+          ? { width: '100%', height: '100%' }
+          : {
+              transform: `translate3d(${settings.paletteOffset.x}px, ${settings.paletteOffset.y}px, 0)`,
+              width: `min(${settings.paletteSize.width}px, 100%)`,
+              height: useFixedHeight ? `${settings.paletteSize.height}px` : undefined,
+            }
+      }
       className={`${
-        isDragging ? '' : 'animate-palette-in'
-      } relative pointer-events-auto rounded-2xl overflow-hidden flex flex-col bg-white/90 dark:bg-slate-900/88 backdrop-blur-2xl border border-slate-300/80 dark:border-slate-700/80 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.38)]`}
+        isDragging || isNative ? '' : 'animate-palette-in'
+      } relative pointer-events-auto rounded-2xl overflow-hidden flex flex-col bg-white/95 dark:bg-slate-900/94 backdrop-blur-2xl border border-slate-300/80 dark:border-slate-700/80 ${
+        isNative ? '' : 'shadow-[0_24px_60px_-16px_rgba(15,23,42,0.38)]'
+      }`}
     >
       {/* Window Drag & Pin Chrome Strip */}
       <div
         data-testid="palette-drag-handle"
         onPointerDown={handlePaletteDragStart}
         onDoubleClick={() => {
-          if (!isTauriRuntime()) onResetPaletteOffset();
+          if (!isNative) onResetPaletteOffset();
         }}
-        title="按住拖动面板位置，双击回到居中位置"
+        title={isNative ? '按住拖动窗口位置' : '按住拖动面板位置，双击回到居中位置'}
         className="flex items-center justify-between gap-3 px-3.5 h-8 border-b border-slate-200/70 dark:border-slate-800/70 bg-slate-50/75 dark:bg-slate-950/55 cursor-grab active:cursor-grabbing select-none"
       >
         <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-slate-500 dark:text-slate-400">
@@ -651,7 +786,7 @@ export function CommandPalette({
             Tinycast Mini
           </span>
           <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500 truncate">
-            拖动移动 · 双击居中
+            {isNative ? '拖动移动' : '拖动移动 · 双击居中'}
           </span>
         </div>
 
@@ -716,6 +851,7 @@ export function CommandPalette({
 
         <input
           ref={inputRef}
+          data-palette-search="true"
           type="text"
           value={query}
           onChange={(e) => onChangeQuery(e.target.value)}
@@ -758,8 +894,41 @@ export function CommandPalette({
         )}
       </div>
 
+      {/* Inline Quicklink Argument Runner */}
+      {screen === 'root' && inlineQuicklink && (
+        <button
+          type="button"
+          data-testid="inline-quicklink-result"
+          onClick={() => {
+            onRecordUsage(inlineQuicklink.quicklink.id);
+            onLaunchQuicklink(inlineQuicklinkUrl, inlineQuicklink.quicklink.name);
+          }}
+          className="w-full text-left px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-100/90 dark:bg-slate-800/75 hover:bg-slate-200/80 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shrink-0">
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-slate-950 dark:text-white truncate">
+                  在 {inlineQuicklink.quicklink.name} 中打开「{inlineQuicklink.arg}」
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {inlineQuicklinkUrl}
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 shrink-0 whitespace-nowrap">
+              <CornerDownLeft className="w-3 h-3" />
+              <span>立即打开</span>
+            </div>
+          </div>
+        </button>
+      )}
+
       {/* Inline Instant Calculator Panel */}
-      {screen === 'root' && calcResult && (
+      {screen === 'root' && calcResult && !inlineQuicklink && (
         <button
           type="button"
           data-testid="calculator-result"
@@ -847,9 +1016,12 @@ export function CommandPalette({
                     return (
                       <div
                         key={`${group.label}-${row.id}`}
+                        ref={(node) => {
+                          rowRefs.current[row.id] = node;
+                        }}
                         onMouseEnter={() => setSelectedIndex(idx)}
                         className={`group flex items-center gap-1 pr-1.5 rounded-xl transition-colors ${
-                          isSelected
+                          isSelected && !inlineQuicklink
                             ? 'bg-slate-200/85 text-slate-950 dark:bg-slate-800/95 dark:text-white'
                             : 'text-slate-800 hover:bg-slate-100/90 dark:text-slate-200 dark:hover:bg-slate-800/50'
                         }`}
@@ -858,7 +1030,10 @@ export function CommandPalette({
                           type="button"
                           role="option"
                           aria-selected={isSelected}
-                          onClick={row.run}
+                          onClick={() => {
+                            onRecordUsage(row.id);
+                            row.run();
+                          }}
                           className="flex-1 min-w-0 flex items-center justify-between gap-3 pl-2.5 pr-1 h-11 text-left cursor-pointer"
                         >
                           <div className="flex items-center gap-3 min-w-0">
@@ -923,10 +1098,47 @@ export function CommandPalette({
         />
       )}
 
+      {screen === 'translate' && (
+        <TranslateScreen
+          query={query}
+          aiSettings={settings.ai}
+          latestClipboard={clipboard[0]?.content ?? ''}
+          resolvedPlatform={resolvedPlatform}
+          translateHotkey={settings.hotkeys.translateSelection}
+          pasteBehavior={settings.pasteBehavior}
+          pendingText={pendingTranslateText}
+          history={translationHistory}
+          onConsumePendingText={onConsumePendingTranslateText}
+          onAddHistory={onAddTranslationHistory}
+          onClearHistory={onClearTranslationHistory}
+          onOpenAISettings={() => onOpenSettings('ai')}
+          onOutputText={onOutputTranslatedText}
+          onSaveAsSnippet={onSaveTranslationAsSnippet}
+        />
+      )}
+
+      {screen === 'pomodoro' && (
+        <PomodoroScreen
+          query={query}
+          config={settings.pomodoro}
+          state={pomodoroState}
+          history={pomodoroHistory}
+          onStart={onPomodoroStart}
+          onPause={onPomodoroPause}
+          onResume={onPomodoroResume}
+          onStop={onPomodoroStop}
+          onSkipNext={onPomodoroSkipNext}
+          onUpdateLabel={onPomodoroUpdateLabel}
+          onUpdateConfig={onPomodoroUpdateConfig}
+          onClearHistory={onPomodoroClearHistory}
+        />
+      )}
+
       {screen === 'clipboard' && (
         <ClipboardScreen
           query={query}
           items={clipboard}
+          pasteBehavior={settings.pasteBehavior}
           onCopy={onCopyClipboard}
           onTogglePin={onTogglePinClipboard}
           onDelete={onDeleteClipboard}
@@ -939,6 +1151,7 @@ export function CommandPalette({
           query={query}
           snippets={snippets}
           latestClipboard={clipboard[0]?.content ?? ''}
+          pasteBehavior={settings.pasteBehavior}
           onAdd={onAddSnippet}
           onDelete={onDeleteSnippet}
           onCopyExpanded={onCopySnippet}
@@ -1003,21 +1216,23 @@ export function CommandPalette({
           </button>
         </div>
 
-        {/* Bottom-right resize grip */}
-        <div
-          data-testid="palette-resize-handle"
-          role="separator"
-          aria-orientation="horizontal"
-          aria-label="拖动右下角调整面板大小"
-          title="拖动调整窗口大小（双击恢复默认尺寸）"
-          onPointerDown={handlePaletteResizeStart}
-          onDoubleClick={onResetPaletteOffset}
-          className="hidden sm:flex absolute right-1 bottom-1 w-4 h-4 items-end justify-end cursor-nwse-resize text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
-          </svg>
-        </div>
+        {/* Bottom-right resize grip (Web preview only) */}
+        {!isNative && (
+          <div
+            data-testid="palette-resize-handle"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖动右下角调整面板大小"
+            title="拖动调整窗口大小（双击恢复默认尺寸）"
+            onPointerDown={handlePaletteResizeStart}
+            onDoubleClick={onResetPaletteOffset}
+            className="hidden sm:flex absolute right-1 bottom-1 w-4 h-4 items-end justify-end cursor-nwse-resize text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+            </svg>
+          </div>
+        )}
       </div>
     </section>
   );

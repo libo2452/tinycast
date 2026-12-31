@@ -4,14 +4,49 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { tauriBridge } from './bridge/tauriBridge';
+import { isTauriRuntime, tauriBridge } from './bridge/tauriBridge';
 import {
   AISettings,
   DEFAULT_AI_SETTINGS,
   getActiveAIModelLabel,
   sanitizeAISettings,
 } from './core/aiConfig';
-import { CustomAppRecord, resolveCustomAppPath, sanitizeCustomApps } from './core/apps';
+import {
+  CustomAppRecord,
+  filterVisibleApps,
+  moveIdInOrder,
+  orderAppsByIds,
+  resolveCustomAppPath,
+  sanitizeCustomApps,
+  sanitizeStringIdList,
+} from './core/apps';
+import { classifyClipboardText, recordUsage, sanitizeUsageStats } from './core/search';
+import {
+  advancePomodoroInterval,
+  computePomodoroStats,
+  createInitialPomodoroState,
+  DEFAULT_POMODORO_CONFIG,
+  formatMenuBarBadge,
+  getIntervalLabel,
+  MAX_POMODORO_HISTORY,
+  pausePomodoro,
+  PomodoroConfig,
+  PomodoroIntervalType,
+  PomodoroSessionRecord,
+  PomodoroState,
+  resumePomodoro,
+  sanitizePomodoroConfig,
+  sanitizePomodoroHistory,
+  sanitizePomodoroState,
+  startPomodoro,
+  stopPomodoro,
+  tickPomodoro,
+} from './core/pomodoro';
+import {
+  MAX_TRANSLATE_HISTORY,
+  sanitizeTranslationHistory,
+  TranslationRecord,
+} from './core/translate';
 import { ParsedImportBundle } from './core/configIO';
 import { matchesHotkey } from './core/hotkeys';
 import {
@@ -66,6 +101,35 @@ interface PersistedState {
   snippets: SnippetRecord[];
   quicklinks: QuicklinkRecord[];
   notes: NoteRecord[];
+  pomodoroState?: PomodoroState;
+  pomodoroHistory?: PomodoroSessionRecord[];
+  translationHistory?: TranslationRecord[];
+}
+
+function playPomodoroChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [659.25, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + idx * 0.18;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.14, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.45);
+    });
+    window.setTimeout(() => void ctx.close(), 1200);
+  } catch {
+    // Ignore audio context autoplay errors
+  }
 }
 
 function getSystemDark(): boolean {
@@ -88,6 +152,7 @@ function loadState(): PersistedState {
       platformCandidate === 'auto' || platformCandidate === 'windows' || platformCandidate === 'macos'
         ? platformCandidate
         : DEFAULT_SETTINGS.platform;
+    const pomodoroConfig = sanitizePomodoroConfig(parsed.settings?.pomodoro);
     return {
       settings: {
         ...DEFAULT_SETTINGS,
@@ -102,7 +167,13 @@ function loadState(): PersistedState {
             ? sanitizePinnedIds(parsed.settings.pinnedIds)
             : DEFAULT_SETTINGS.pinnedIds,
         customApps: sanitizeCustomApps(parsed.settings?.customApps),
+        pasteBehavior: parsed.settings?.pasteBehavior === 'copy' ? 'copy' : 'paste',
+        clipboardWatcherEnabled: parsed.settings?.clipboardWatcherEnabled !== false,
+        hiddenAppIds: sanitizeStringIdList(parsed.settings?.hiddenAppIds),
+        appOrder: sanitizeStringIdList(parsed.settings?.appOrder),
+        usageStats: sanitizeUsageStats(parsed.settings?.usageStats),
         ai: sanitizeAISettings(parsed.settings?.ai, DEFAULT_AI_SETTINGS),
+        pomodoro: pomodoroConfig,
         hotkeys: {
           ...DEFAULT_SETTINGS.hotkeys,
           ...(parsed.settings?.hotkeys ?? {}),
@@ -116,6 +187,9 @@ function loadState(): PersistedState {
       snippets: Array.isArray(parsed.snippets) ? parsed.snippets : SEED_SNIPPETS,
       quicklinks: Array.isArray(parsed.quicklinks) ? parsed.quicklinks : SEED_QUICKLINKS,
       notes: Array.isArray(parsed.notes) ? parsed.notes : SEED_NOTES,
+      pomodoroState: sanitizePomodoroState(parsed.pomodoroState, pomodoroConfig),
+      pomodoroHistory: sanitizePomodoroHistory(parsed.pomodoroHistory),
+      translationHistory: sanitizeTranslationHistory(parsed.translationHistory),
     };
   } catch {
     return {
@@ -124,6 +198,9 @@ function loadState(): PersistedState {
       snippets: SEED_SNIPPETS,
       quicklinks: SEED_QUICKLINKS,
       notes: SEED_NOTES,
+      pomodoroState: createInitialPomodoroState(DEFAULT_POMODORO_CONFIG),
+      pomodoroHistory: [],
+      translationHistory: [],
     };
   }
 }
@@ -136,6 +213,16 @@ export default function App() {
   const [snippets, setSnippets] = useState<SnippetRecord[]>(initial.snippets);
   const [quicklinks, setQuicklinks] = useState<QuicklinkRecord[]>(initial.quicklinks);
   const [notes, setNotes] = useState<NoteRecord[]>(initial.notes);
+  const [pomodoroState, setPomodoroState] = useState<PomodoroState>(
+    () => initial.pomodoroState ?? createInitialPomodoroState(initial.settings.pomodoro)
+  );
+  const [pomodoroHistory, setPomodoroHistory] = useState<PomodoroSessionRecord[]>(
+    () => initial.pomodoroHistory ?? []
+  );
+  const [translationHistory, setTranslationHistory] = useState<TranslationRecord[]>(
+    () => initial.translationHistory ?? []
+  );
+  const [pendingTranslateText, setPendingTranslateText] = useState<string | null>(null);
   const [aiMessages, setAIMessages] = useState<AIMessage[]>([]);
   const [pendingAIPrompt, setPendingAIPrompt] = useState<string | null>(null);
   const [windows, setWindows] = useState<SimulatedWindow[]>(SEED_WINDOWS);
@@ -147,6 +234,15 @@ export default function App() {
   const [screen, setScreen] = useState<PaletteScreen>('root');
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  const [isRecordingHotkey, setIsRecordingHotkey] = useState(false);
+  const [hotkeySyncErrors, setHotkeySyncErrors] = useState<Record<string, string>>({});
+  const lastEditedHotkeyIdRef = React.useRef<string | null>(null);
+  const pomodoroHistoryRef = React.useRef<PomodoroSessionRecord[]>(pomodoroHistory);
+  const isNativeShell = useMemo(() => isTauriRuntime(), []);
+
+  useEffect(() => {
+    pomodoroHistoryRef.current = pomodoroHistory;
+  }, [pomodoroHistory]);
 
   const [hostPlatform] = useState<ResolvedPlatform>(() =>
     typeof navigator !== 'undefined'
@@ -174,8 +270,12 @@ export default function App() {
     [resolvedPlatform, settings.customApps]
   );
   const localizedApps: AppEntry[] = useMemo(
-    () => [...builtInLocalizedApps, ...customLocalizedApps],
-    [builtInLocalizedApps, customLocalizedApps]
+    () =>
+      orderAppsByIds(
+        filterVisibleApps([...builtInLocalizedApps, ...customLocalizedApps], settings.hiddenAppIds),
+        settings.appOrder
+      ),
+    [builtInLocalizedApps, customLocalizedApps, settings.appOrder, settings.hiddenAppIds]
   );
 
   const resolvedTheme: 'light' | 'dark' =
@@ -184,6 +284,14 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const hideActivePalette = useCallback(() => {
+    if (isNativeShell) {
+      void tauriBridge.hidePalette();
+    } else {
+      setPaletteOpen(false);
+    }
+  }, [isNativeShell]);
 
   useEffect(() => {
     if (!toast) return;
@@ -200,7 +308,7 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Sync Tailwind v4 class-based dark mode on <html>
+  // Sync Tailwind v4 class-based dark mode and native Tauri transparency flag on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (resolvedTheme === 'dark') {
@@ -208,23 +316,158 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-  }, [resolvedTheme]);
+    if (isNativeShell) {
+      root.classList.add('tauri-native');
+    } else {
+      root.classList.remove('tauri-native');
+    }
+  }, [isNativeShell, resolvedTheme]);
+
+  // Listen to native Tauri IPC events (global shortcuts & system tray menu actions)
+  useEffect(() => {
+    if (!isNativeShell) return;
+    return tauriBridge.onNativeEvent((event, payload) => {
+      if (event === 'tinycast://navigate' && typeof payload === 'string') {
+        setSettingsOpen(false);
+        setPaletteOpen(true);
+        setScreen(payload as PaletteScreen);
+        setQuery('');
+      } else if (event === 'tinycast://open-settings') {
+        const nextTab = (typeof payload === 'string' ? payload : 'general') as SettingsTab;
+        setSettingsTab(nextTab);
+        setPaletteOpen(true);
+        setSettingsOpen(true);
+      } else if (event === 'tinycast://pin-changed') {
+        const pinned = payload === true || payload === 'true';
+        setSettings((prev) => ({ ...prev, paletteAlwaysOnTop: pinned }));
+      } else if (event === 'tinycast://translate-selection') {
+        const grabbed = typeof payload === 'string' ? payload.trim() : '';
+        setSettingsOpen(false);
+        setPaletteOpen(true);
+        setScreen('translate');
+        setQuery('');
+        setPendingTranslateText(grabbed);
+      } else if (event === 'tinycast://pomodoro-action' && typeof payload === 'string') {
+        const now = Date.now();
+        if (payload === 'toggle') {
+          setPomodoroState((prev) => {
+            if (prev.status === 'running') return pausePomodoro(prev, now);
+            if (prev.status === 'paused') return resumePomodoro(prev, now);
+            return startPomodoro(prev, settings.pomodoro, now);
+          });
+        } else if (payload === 'skip') {
+          setPomodoroState((prev) => {
+            const { nextState } = advancePomodoroInterval(prev, settings.pomodoro, now, false);
+            return nextState;
+          });
+        } else if (payload === 'reset') {
+          setPomodoroState((prev) => stopPomodoro(prev, settings.pomodoro));
+        }
+      } else if (event === 'tinycast://clipboard-changed' && typeof payload === 'string') {
+        const raw = payload;
+        if (!raw.trim()) return;
+        setClipboard((prev) => {
+          const topUnpinned = prev.find((i) => !i.pinned);
+          if (topUnpinned && topUnpinned.content === raw) return prev;
+          const nextItem: ClipboardItem = {
+            id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            content: raw,
+            kind: classifyClipboardText(raw),
+            sourceApp: '系统剪贴板',
+            pinned: false,
+            createdAt: Date.now(),
+          };
+          const pinnedItems = prev.filter((i) => i.pinned);
+          const unpinnedItems = [
+            nextItem,
+            ...prev.filter((i) => !i.pinned && i.content !== raw),
+          ].slice(0, settings.maxClipboardItems);
+          return [...pinnedItems, ...unpinnedItems];
+        });
+      }
+    });
+  }, [isNativeShell, settings.maxClipboardItems, settings.pomodoro]);
+
+  // Keep native clipboard watcher enabled/disabled state in sync with settings
+  useEffect(() => {
+    if (!isNativeShell) return;
+    void tauriBridge.setClipboardWatcherEnabled(settings.clipboardWatcherEnabled);
+  }, [isNativeShell, settings.clipboardWatcherEnabled]);
+
+  // Wall-clock Pomodoro ticker + tray/menu bar countdown sync
+  useEffect(() => {
+    if (pomodoroState.status !== 'running') return;
+    const id = window.setInterval(() => {
+      setPomodoroState((prev) => {
+        const { nextState, completedRecord } = tickPomodoro(prev, settings.pomodoro, Date.now());
+        if (completedRecord) {
+          const nextHistory = [completedRecord, ...pomodoroHistoryRef.current].slice(
+            0,
+            MAX_POMODORO_HISTORY
+          );
+          pomodoroHistoryRef.current = nextHistory;
+          setPomodoroHistory(nextHistory);
+          if (settings.pomodoro.soundEnabled) playPomodoroChime();
+          const reachedGoalNow =
+            completedRecord.type === 'focus' &&
+            computePomodoroStats(nextHistory, Date.now()).todayFocusCount ===
+              settings.pomodoro.dailyGoal;
+          const doneMsg = `已完成${getIntervalLabel(completedRecord.type)}（${completedRecord.durationMinutes} 分钟），进入${getIntervalLabel(nextState.intervalType)}${reachedGoalNow ? '（已达成今日目标！）' : ''}`;
+          showToast(doneMsg);
+          try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification('Tinycast 番茄计时', { body: doneMsg });
+            }
+          } catch {
+            // Ignore notification errors in sandboxed iframes
+          }
+        }
+        return nextState;
+      });
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [pomodoroState.status, settings.pomodoro, showToast]);
+
+  const pomodoroBadge = useMemo(
+    () => (settings.pomodoro.showInMenuBar ? formatMenuBarBadge(pomodoroState) : null),
+    [pomodoroState, settings.pomodoro.showInMenuBar]
+  );
+
+  useEffect(() => {
+    if (!isNativeShell) return;
+    void tauriBridge.setTrayTitle(pomodoroBadge, pomodoroState.status);
+  }, [isNativeShell, pomodoroBadge, pomodoroState.status]);
 
   // Persist user data & preferences locally
   useEffect(() => {
     try {
-      const payload: PersistedState = { settings, clipboard, snippets, quicklinks, notes };
+      const payload: PersistedState = {
+        settings,
+        clipboard,
+        snippets,
+        quicklinks,
+        notes,
+        pomodoroState,
+        pomodoroHistory,
+        translationHistory,
+      };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
-  }, [settings, clipboard, snippets, quicklinks, notes]);
+  }, [settings, clipboard, snippets, quicklinks, notes, pomodoroState, pomodoroHistory, translationHistory]);
 
   // Sync dynamic system & app hotkeys to the Tauri 2 Rust backend whenever bindings or paths change
   useEffect(() => {
+    if (isNativeShell && isRecordingHotkey) {
+      void tauriBridge.clearGlobalHotkeys();
+      return;
+    }
+    let cancelled = false;
     const bindings: { id: string; combo: string; targetPath?: string }[] = [
       { id: 'sys:togglePalette', combo: settings.hotkeys.togglePalette },
       { id: 'sys:clipboardHistory', combo: settings.hotkeys.clipboardHistory },
+      { id: 'sys:translateSelection', combo: settings.hotkeys.translateSelection },
       { id: 'sys:windowLeftHalf', combo: settings.hotkeys.windowLeftHalf },
       { id: 'sys:windowRightHalf', combo: settings.hotkeys.windowRightHalf },
       { id: 'sys:windowMaximize', combo: settings.hotkeys.windowMaximize },
@@ -236,11 +479,50 @@ export default function App() {
         bindings.push({ id: `app:${app.id}`, combo, targetPath: app.path });
       }
     }
-    void tauriBridge.syncGlobalHotkeys(bindings);
-  }, [settings.appHotkeys, settings.hotkeys, localizedApps]);
+    void tauriBridge.syncGlobalHotkeys(bindings, settings.windowGap).then((res) => {
+      if (cancelled) return;
+      const nextErrors: Record<string, string> = {};
+      for (const item of res.failed) {
+        nextErrors[item.id] = item.reason;
+      }
+      setHotkeySyncErrors(nextErrors);
+      const lastId = lastEditedHotkeyIdRef.current;
+      if (lastId) {
+        lastEditedHotkeyIdRef.current = null;
+        if (nextErrors[lastId]) {
+          showToast(`快捷键注册失败：${nextErrors[lastId]}`);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isNativeShell,
+    isRecordingHotkey,
+    localizedApps,
+    settings.appHotkeys,
+    settings.hotkeys,
+    settings.windowGap,
+    showToast,
+  ]);
+
+  const handleRecordUsage = useCallback((id: string) => {
+    if (!id) return;
+    setSettings((prev) => ({
+      ...prev,
+      usageStats: recordUsage(prev.usageStats, id),
+    }));
+  }, []);
+
+  const handleClearUsageStats = () => {
+    setSettings((prev) => ({ ...prev, usageStats: {} }));
+    showToast('已清除常用排序记录');
+  };
 
   const handleLaunchApp = useCallback(
     async (app: AppEntry, viaHotkey?: string) => {
+      handleRecordUsage(`app:${app.id}`);
       const res = await tauriBridge.launchApp(app.path);
       const matched = windows.find((w) => w.app === app.name || w.app === SEED_APPS.find((s) => s.id === app.id)?.name);
       if (matched) setActiveWindowId(matched.id);
@@ -251,14 +533,15 @@ export default function App() {
           ? `${prefix}已启动 ${app.name}`
           : `${prefix}预览模式：已聚焦/模拟启动 ${app.name}`
       );
-      if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) setPaletteOpen(false);
+      if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) hideActivePalette();
     },
-    [resolvedPlatform, settings.autoCloseOnRun, settings.paletteAlwaysOnTop, showToast, windows]
+    [handleRecordUsage, hideActivePalette, resolvedPlatform, settings.autoCloseOnRun, settings.paletteAlwaysOnTop, showToast, windows]
   );
 
   // Global keyboard shortcuts inside the shell preview (dynamic system + per-app hotkeys)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isRecordingHotkey) return;
       const target = e.target as HTMLElement | null;
       if (target?.getAttribute?.('data-hotkey-recorder') === 'true') {
         return;
@@ -267,7 +550,11 @@ export default function App() {
       if (matchesHotkey(e, settings.hotkeys.togglePalette)) {
         e.preventDefault();
         setSettingsOpen(false);
-        setPaletteOpen((v) => !v);
+        if (isNativeShell) {
+          void tauriBridge.hidePalette();
+        } else {
+          setPaletteOpen((v) => !v);
+        }
         return;
       }
       if (matchesHotkey(e, settings.hotkeys.clipboardHistory)) {
@@ -276,6 +563,11 @@ export default function App() {
         setPaletteOpen(true);
         setScreen('clipboard');
         setQuery('');
+        return;
+      }
+      if (matchesHotkey(e, settings.hotkeys.translateSelection)) {
+        e.preventDefault();
+        void handleTriggerTranslateSelection();
         return;
       }
       if (matchesHotkey(e, settings.hotkeys.openSettings)) {
@@ -318,9 +610,10 @@ export default function App() {
           if (screen !== 'root') {
             setScreen('root');
             setQuery('');
+          } else if (isNativeShell) {
+            void tauriBridge.hidePalette();
           } else {
             setPaletteOpen(false);
-            void tauriBridge.hidePalette();
           }
         }
       }
@@ -328,7 +621,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleLaunchApp, paletteOpen, screen, settings.appHotkeys, settings.hotkeys, settingsOpen]);
+  }, [handleLaunchApp, isNativeShell, isRecordingHotkey, localizedApps, paletteOpen, screen, settings.appHotkeys, settings.hotkeys, settingsOpen]);
 
   const activeWindow = windows.find((w) => w.id === activeWindowId) ?? windows[0];
 
@@ -363,7 +656,7 @@ export default function App() {
     await tauriBridge.copyText(text);
     showToast(label);
     if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) {
-      setPaletteOpen(false);
+      hideActivePalette();
     }
   };
 
@@ -387,10 +680,30 @@ export default function App() {
     showToast('已保存到剪贴板历史');
   };
 
+  const performPasteOrCopy = async (
+    text: string,
+    label: string,
+    options?: { forcePaste?: boolean }
+  ) => {
+    if ((options?.forcePaste || settings.pasteBehavior === 'paste') && isNativeShell) {
+      const res = await tauriBridge.pasteText(text, !settings.paletteAlwaysOnTop);
+      if (res.pasted) {
+        showToast(`已粘贴：${label}`);
+      } else if (res.copied) {
+        showToast(res.fallbackReason || '已复制到剪贴板，请手动粘贴');
+      } else {
+        showToast('复制失败');
+      }
+      return;
+    }
+    await tauriBridge.copyText(text);
+    showToast(`已复制：${label}`);
+    if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) hideActivePalette();
+  };
+
   const handleCopyClipboard = async (item: ClipboardItem) => {
-    await tauriBridge.copyText(item.content);
-    showToast(`已复制：${item.content.slice(0, 28)}${item.content.length > 28 ? '…' : ''}`);
-    if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) setPaletteOpen(false);
+    const preview = `${item.content.slice(0, 28)}${item.content.length > 28 ? '…' : ''}`;
+    await performPasteOrCopy(item.content, preview);
   };
 
   const handleTogglePinClipboard = (id: string) => {
@@ -417,8 +730,7 @@ export default function App() {
       now: new Date(),
       clipboard: clipboard[0]?.content ?? '',
     }).text;
-    await tauriBridge.copyText(expanded);
-    showToast(`已复制展开后的 ${snip.name}`);
+    await performPasteOrCopy(expanded, `展开后的 ${snip.name}`);
   };
 
   const handleApplyWindowLayout = async (action: WindowLayoutAction) => {
@@ -448,12 +760,21 @@ export default function App() {
         ? `已通过 macOS 辅助功能布局窗口 (${action})`
         : `已将「${activeWindow.app}」布局为 ${action}`
     );
-    if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) setPaletteOpen(false);
+    if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) hideActivePalette();
   };
 
   const handleLaunchQuicklink = async (url: string, name: string) => {
+    const matchedQl = quicklinks.find((ql) => ql.name === name);
+    if (matchedQl) handleRecordUsage(`ql:${matchedQl.id}`);
     const res = await tauriBridge.openExternalUrl(url);
-    showToast(res.via === 'tauri-shell' ? `已打开 ${name}` : `预览模式已生成链接：${url}`);
+    if (!res.ok) {
+      showToast(`打开失败：${res.error || url}`);
+      return;
+    }
+    showToast(`已打开 ${name}`);
+    if (settings.autoCloseOnRun && !settings.paletteAlwaysOnTop) {
+      hideActivePalette();
+    }
   };
 
   const handleAddQuicklink = (ql: Omit<QuicklinkRecord, 'id'>) => {
@@ -489,8 +810,7 @@ export default function App() {
   };
 
   const handleCopyEmoji = async (emoji: EmojiEntry) => {
-    await tauriBridge.copyText(emoji.char);
-    showToast(`已复制 ${emoji.char} ${emoji.name}`);
+    await performPasteOrCopy(emoji.char, `${emoji.char} ${emoji.name}`);
   };
 
   const handleUpdateSettings = (patch: Partial<TinycastSettings>) => {
@@ -519,6 +839,7 @@ export default function App() {
   };
 
   const handleUpdateHotkey = (key: keyof HotkeyBindings, value: string) => {
+    lastEditedHotkeyIdRef.current = `sys:${key}`;
     setSettings((prev) => ({
       ...prev,
       hotkeys: { ...prev.hotkeys, [key]: value },
@@ -528,6 +849,7 @@ export default function App() {
 
   const handleUpdateAppHotkey = (appId: string, value: string) => {
     const appName = localizedApps.find((a) => a.id === appId)?.name ?? appId;
+    lastEditedHotkeyIdRef.current = value.trim() ? `app:${appId}` : null;
     setSettings((prev) => {
       const next = { ...prev.appHotkeys };
       if (value.trim()) {
@@ -691,10 +1013,51 @@ export default function App() {
         ...prev,
         customApps: prev.customApps.filter((a) => a.id !== id),
         pinnedIds: prev.pinnedIds.filter((pid) => pid !== id),
+        hiddenAppIds: prev.hiddenAppIds.filter((hid) => hid !== id),
+        appOrder: prev.appOrder.filter((oid) => oid !== id),
         appHotkeys: nextHotkeys,
       };
     });
     showToast(target ? `已删除应用：${target.name}` : '已删除自定义应用');
+  };
+
+  const handleToggleHideApp = (id: string) => {
+    const targetName =
+      builtInLocalizedApps.find((a) => a.id === id)?.name ??
+      customLocalizedApps.find((a) => a.id === id)?.name ??
+      id;
+    setSettings((prev) => {
+      const wasHidden = prev.hiddenAppIds.includes(id);
+      const nextHidden = wasHidden
+        ? prev.hiddenAppIds.filter((hid) => hid !== id)
+        : [...prev.hiddenAppIds, id];
+      showToast(wasHidden ? `已恢复显示 ${targetName}` : `已隐藏 ${targetName}`);
+      return { ...prev, hiddenAppIds: nextHidden };
+    });
+  };
+
+  const handleSetHiddenAppIds = (ids: string[]) => {
+    const sanitized = sanitizeStringIdList(ids);
+    setSettings((prev) => ({ ...prev, hiddenAppIds: sanitized }));
+    showToast(sanitized.length > 0 ? '已隐藏内置示例应用' : '已恢复显示全部示例应用');
+  };
+
+  const handleMoveAppOrder = (id: string, direction: 'up' | 'down') => {
+    setSettings((prev) => {
+      const isCustom = prev.customApps.some((a) => a.id === id);
+      const builtInIds = builtInLocalizedApps.map((a) => a.id);
+      const customIds = prev.customApps.map((a) => a.id);
+      const nextBuiltIn = isCustom
+        ? orderAppsByIds(builtInLocalizedApps, prev.appOrder).map((a) => a.id)
+        : moveIdInOrder(builtInIds, prev.appOrder, id, direction);
+      const nextCustom = isCustom
+        ? moveIdInOrder(customIds, prev.appOrder, id, direction)
+        : orderAppsByIds(prev.customApps, prev.appOrder).map((a) => a.id);
+      return {
+        ...prev,
+        appOrder: [...nextBuiltIn, ...nextCustom],
+      };
+    });
   };
 
   const handleTogglePinCommand = (id: string) => {
@@ -705,6 +1068,80 @@ export default function App() {
       return { ...prev, pinnedIds: nextIds };
     });
   };
+
+  // Pomodoro handlers
+  const handlePomodoroStart = useCallback(
+    (options?: { type?: PomodoroIntervalType; durationMinutes?: number; label?: string }) => {
+      setPomodoroState((prev) => startPomodoro(prev, settings.pomodoro, Date.now(), options));
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          void Notification.requestPermission();
+        }
+      } catch {
+        // Ignore notification permission errors
+      }
+    },
+    [settings.pomodoro]
+  );
+
+  const handlePomodoroPause = useCallback(() => {
+    setPomodoroState((prev) => pausePomodoro(prev, Date.now()));
+  }, []);
+
+  const handlePomodoroResume = useCallback(() => {
+    setPomodoroState((prev) => resumePomodoro(prev, Date.now()));
+  }, []);
+
+  const handlePomodoroStop = useCallback(() => {
+    setPomodoroState((prev) => stopPomodoro(prev, settings.pomodoro));
+  }, [settings.pomodoro]);
+
+  const handlePomodoroSkipNext = useCallback(() => {
+    setPomodoroState((prev) => {
+      const { nextState } = advancePomodoroInterval(prev, settings.pomodoro, Date.now(), false);
+      showToast(`已切换至${getIntervalLabel(nextState.intervalType)}`);
+      return nextState;
+    });
+  }, [settings.pomodoro, showToast]);
+
+  const handlePomodoroUpdateLabel = useCallback((label: string) => {
+    setPomodoroState((prev) => ({ ...prev, currentLabel: label.slice(0, 60) }));
+  }, []);
+
+  const handlePomodoroUpdateConfig = useCallback((patch: Partial<PomodoroConfig>) => {
+    setSettings((prev) => {
+      const nextCfg = sanitizePomodoroConfig({ ...prev.pomodoro, ...patch });
+      setPomodoroState((st) => (st.status === 'idle' ? stopPomodoro(st, nextCfg) : st));
+      return { ...prev, pomodoro: nextCfg };
+    });
+  }, []);
+
+  const handlePomodoroClearHistory = useCallback(() => {
+    setPomodoroHistory([]);
+    showToast('已清空番茄计时记录');
+  }, [showToast]);
+
+  // Translate handlers
+  const handleTriggerTranslateSelection = useCallback(async () => {
+    const res = await tauriBridge.readSelectedText();
+    setSettingsOpen(false);
+    setPaletteOpen(true);
+    setScreen('translate');
+    setQuery('');
+    setPendingTranslateText(res.text.trim());
+    if (res.error) {
+      showToast(res.error);
+    }
+  }, [showToast]);
+
+  const handleAddTranslationHistory = useCallback((record: TranslationRecord) => {
+    setTranslationHistory((prev) => [record, ...prev].slice(0, MAX_TRANSLATE_HISTORY));
+  }, []);
+
+  const handleClearTranslationHistory = useCallback(() => {
+    setTranslationHistory([]);
+    showToast('已清空翻译历史');
+  }, [showToast]);
 
   return (
     <DesktopStage
@@ -724,6 +1161,14 @@ export default function App() {
       onCycleTheme={handleCycleTheme}
       onMoveWindow={handleMoveWindow}
       onToggleWindowPin={handleToggleWindowPin}
+      pomodoroBadge={pomodoroBadge}
+      onOpenPomodoro={() => {
+        setSettingsOpen(false);
+        setPaletteOpen(true);
+        setScreen('pomodoro');
+        setQuery('');
+      }}
+      nativeMode={isNativeShell}
     >
       <CommandPalette
         open={paletteOpen}
@@ -771,6 +1216,25 @@ export default function App() {
         onUpdateNote={handleUpdateNote}
         onDeleteNote={handleDeleteNote}
         onCopyEmoji={handleCopyEmoji}
+        onRecordUsage={handleRecordUsage}
+        pomodoroState={pomodoroState}
+        pomodoroHistory={pomodoroHistory}
+        onPomodoroStart={handlePomodoroStart}
+        onPomodoroPause={handlePomodoroPause}
+        onPomodoroResume={handlePomodoroResume}
+        onPomodoroStop={handlePomodoroStop}
+        onPomodoroSkipNext={handlePomodoroSkipNext}
+        onPomodoroUpdateLabel={handlePomodoroUpdateLabel}
+        onPomodoroUpdateConfig={handlePomodoroUpdateConfig}
+        onPomodoroClearHistory={handlePomodoroClearHistory}
+        pendingTranslateText={pendingTranslateText}
+        translationHistory={translationHistory}
+        onConsumePendingTranslateText={() => setPendingTranslateText(null)}
+        onAddTranslationHistory={handleAddTranslationHistory}
+        onClearTranslationHistory={handleClearTranslationHistory}
+        onOutputTranslatedText={performPasteOrCopy}
+        onSaveTranslationAsSnippet={handleAddSnippet}
+        onTriggerTranslateSelection={handleTriggerTranslateSelection}
       />
 
       {settingsOpen && (
@@ -794,9 +1258,18 @@ export default function App() {
           onAddCustomApps={handleAddCustomApps}
           onUpdateCustomApp={handleUpdateCustomApp}
           onDeleteCustomApp={handleDeleteCustomApp}
+          onToggleHideApp={handleToggleHideApp}
+          onMoveAppOrder={handleMoveAppOrder}
+          onSetHiddenAppIds={handleSetHiddenAppIds}
+          onClearUsageStats={handleClearUsageStats}
           onImportBundle={handleImportBundle}
           onResetAll={handleResetAll}
-          onClose={() => setSettingsOpen(false)}
+          hotkeySyncErrors={hotkeySyncErrors}
+          onRecordingChange={setIsRecordingHotkey}
+          onClose={() => {
+            setIsRecordingHotkey(false);
+            setSettingsOpen(false);
+          }}
         />
       )}
     </DesktopStage>

@@ -31,6 +31,7 @@ export interface ExportableSettings {
   hotkeys: {
     togglePalette: string;
     clipboardHistory: string;
+    translateSelection?: string;
     windowLeftHalf: string;
     windowRightHalf: string;
     windowMaximize: string;
@@ -154,17 +155,29 @@ export function buildRaycastCompatibleExport(data: {
   return JSON.stringify(payload, null, 2);
 }
 
+function extractArray(source: unknown): unknown[] | undefined {
+  if (Array.isArray(source)) return source;
+  if (source && typeof source === 'object' && Array.isArray((source as Record<string, unknown>).items)) {
+    return (source as Record<string, unknown>).items as unknown[];
+  }
+  return undefined;
+}
+
 function parseSnippetList(raw: unknown[]): SnippetRecord[] {
   const result: SnippetRecord[] = [];
   raw.forEach((entry, i) => {
     if (!entry || typeof entry !== 'object') return;
     const obj = entry as Record<string, unknown>;
-    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : typeof obj.title === 'string' ? obj.title.trim() : '';
     const templateRaw =
       typeof obj.template === 'string'
         ? obj.template
         : typeof obj.text === 'string'
         ? obj.text
+        : typeof obj.snippet === 'string'
+        ? obj.snippet
+        : typeof obj.content === 'string'
+        ? obj.content
         : '';
     if (!templateRaw.trim()) return;
     const keyword =
@@ -195,12 +208,16 @@ function parseQuicklinkList(raw: unknown[]): ExportableQuicklink[] {
         ? obj.urlTemplate
         : typeof obj.link === 'string'
         ? obj.link
+        : typeof obj.url === 'string'
+        ? obj.url
         : '';
     if (!linkRaw.trim()) return;
     const { url, needsArg } = normalizeRaycastQuicklinkUrl(linkRaw.trim());
     const keyword =
       typeof obj.keyword === 'string' && obj.keyword.trim()
         ? obj.keyword.trim()
+        : typeof obj.alias === 'string' && obj.alias.trim()
+        ? obj.alias.trim()
         : name
         ? name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 8) || `ql${i + 1}`
         : `ql${i + 1}`;
@@ -215,6 +232,15 @@ function parseQuicklinkList(raw: unknown[]): ExportableQuicklink[] {
   return result;
 }
 
+function parseTimestamp(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    if (!Number.isNaN(ms)) return ms;
+  }
+  return fallback;
+}
+
 function parseClipboardList(raw: unknown[]): ExportableClipboardItem[] {
   const result: ExportableClipboardItem[] = [];
   raw.forEach((entry, i) => {
@@ -225,21 +251,35 @@ function parseClipboardList(raw: unknown[]): ExportableClipboardItem[] {
         ? obj.content
         : typeof obj.text === 'string'
         ? obj.text
+        : typeof obj.value === 'string'
+        ? obj.value
+        : typeof obj.title === 'string'
+        ? obj.title
         : '';
     if (!content.trim()) return;
+    const trimmed = content.trim();
+    const rawKind = typeof obj.kind === 'string' ? obj.kind : typeof obj.type === 'string' ? obj.type : '';
     const kind: 'text' | 'code' | 'link' =
-      obj.kind === 'code' || obj.kind === 'link' || obj.kind === 'text'
-        ? obj.kind
-        : content.startsWith('http://') || content.startsWith('https://')
+      rawKind === 'code' || rawKind === 'link' || rawKind === 'text'
+        ? rawKind
+        : /^https?:\/\//i.test(trimmed)
         ? 'link'
         : 'text';
+    const sourceApp =
+      typeof obj.sourceApp === 'string' && obj.sourceApp.trim()
+        ? obj.sourceApp.trim()
+        : typeof obj.sourceAppName === 'string' && obj.sourceAppName.trim()
+        ? obj.sourceAppName.trim()
+        : typeof obj.app === 'string' && obj.app.trim()
+        ? obj.app.trim()
+        : '导入';
     result.push({
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id : makeId('clip', i),
       content,
       kind,
-      sourceApp: typeof obj.sourceApp === 'string' && obj.sourceApp.trim() ? obj.sourceApp : '导入',
+      sourceApp,
       pinned: Boolean(obj.pinned),
-      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now() - i * 60000,
+      createdAt: parseTimestamp(obj.createdAt ?? obj.date ?? obj.timestamp, Date.now() - i * 60000),
     });
   });
   return result;
@@ -250,13 +290,25 @@ function parseNotesList(raw: unknown[]): ExportableNote[] {
   raw.forEach((entry, i) => {
     if (!entry || typeof entry !== 'object') return;
     const obj = entry as Record<string, unknown>;
-    const title = typeof obj.title === 'string' ? obj.title : `导入便签 ${i + 1}`;
-    const content = typeof obj.content === 'string' ? obj.content : '';
+    const title =
+      typeof obj.title === 'string' && obj.title.trim()
+        ? obj.title.trim()
+        : `导入便签 ${i + 1}`;
+    const content =
+      typeof obj.content === 'string'
+        ? obj.content
+        : typeof obj.text === 'string'
+        ? obj.text
+        : typeof obj.body === 'string'
+        ? obj.body
+        : typeof obj.markdown === 'string'
+        ? obj.markdown
+        : '';
     result.push({
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id : makeId('note', i),
       title,
       content,
-      updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+      updatedAt: parseTimestamp(obj.updatedAt ?? obj.modifiedAt ?? obj.date, Date.now()),
     });
   });
   return result;
@@ -302,6 +354,7 @@ function parseSettings(raw: unknown): Partial<ExportableSettings> | undefined {
     for (const k of [
       'togglePalette',
       'clipboardHistory',
+      'translateSelection',
       'windowLeftHalf',
       'windowRightHalf',
       'windowMaximize',
@@ -343,7 +396,7 @@ export function parseConfigImport(rawText: string, fileName = ''): ParseImportRe
     return {
       ok: false,
       error:
-        '检测到加密的 Raycast `.rayconfig` 二进制文件。请先在 Raycast 中导出未加密的 JSON（Snippets / Quicklinks / Settings JSON）后再导入。',
+        '检测到加密的 Raycast `.rayconfig` 二进制文件，请通过「选择文件导入」上传并在弹出的密码框中输入导出密码解锁（本地解密）。',
     };
   }
 
@@ -415,23 +468,53 @@ export function parseConfigImport(rawText: string, fileName = ''): ParseImportRe
     };
   }
 
-  // Case 3: Combined Raycast JSON backup/export object
-  const snippets = Array.isArray(obj.snippets) ? parseSnippetList(obj.snippets) : undefined;
-  const quicklinks = Array.isArray(obj.quicklinks) ? parseQuicklinkList(obj.quicklinks) : undefined;
-  const notes = Array.isArray(obj.notes) ? parseNotesList(obj.notes) : undefined;
-  const rawClip = Array.isArray(obj.clipboardHistory)
-    ? obj.clipboardHistory
-    : Array.isArray(obj.clipboard)
-    ? obj.clipboard
-    : undefined;
-  const clipboard = rawClip ? parseClipboardList(rawClip) : undefined;
-  const settings = parseSettings(obj.settings);
+  // Case 3: Combined Raycast JSON backup/export object (supports nested `data` / `categories` wrappers)
+  const nestedData =
+    obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+      ? (obj.data as Record<string, unknown>)
+      : obj.categories && typeof obj.categories === 'object' && !Array.isArray(obj.categories)
+      ? (obj.categories as Record<string, unknown>)
+      : null;
 
-  if (obj.extensions) {
+  const rawSnippets =
+    extractArray(obj.snippets) ?? extractArray(nestedData?.snippets);
+  const rawQuicklinks =
+    extractArray(obj.quicklinks) ??
+    extractArray(obj.links) ??
+    extractArray(nestedData?.quicklinks) ??
+    extractArray(nestedData?.links);
+  const rawNotes =
+    extractArray(obj.notes) ??
+    extractArray(obj.raycastNotes) ??
+    extractArray(nestedData?.notes) ??
+    extractArray(nestedData?.raycastNotes);
+  const rawClip =
+    extractArray(obj.clipboardHistory) ??
+    extractArray(obj.clipboard) ??
+    extractArray(nestedData?.clipboardHistory) ??
+    extractArray(nestedData?.clipboard);
+
+  const snippets = rawSnippets ? parseSnippetList(rawSnippets) : undefined;
+  const quicklinks = rawQuicklinks ? parseQuicklinkList(rawQuicklinks) : undefined;
+  const notes = rawNotes ? parseNotesList(rawNotes) : undefined;
+  const clipboard = rawClip ? parseClipboardList(rawClip) : undefined;
+  const settings = parseSettings(obj.settings ?? nestedData?.settings);
+
+  const hasContent =
+    Boolean(snippets?.length) ||
+    Boolean(quicklinks?.length) ||
+    Boolean(notes?.length) ||
+    Boolean(clipboard?.length) ||
+    Boolean(settings);
+
+  if (obj.extensions || nestedData?.extensions) {
     warnings.push('已跳过 Raycast 扩展字段（当前混合壳 MVP 不运行 Raycast JS 扩展）。');
   }
+  if (obj.windowManagement || nestedData?.windowManagement) {
+    warnings.push('已跳过 Raycast 窗口管理预设字段。');
+  }
 
-  if (!snippets && !quicklinks && !notes && !clipboard && !settings) {
+  if (!hasContent && !snippets && !quicklinks && !notes && !clipboard && !settings) {
     return {
       ok: false,
       error: '未在文件中找到可导入的 snippets、quicklinks、notes、clipboard 或 settings 字段。',
@@ -442,11 +525,13 @@ export function parseConfigImport(rawText: string, fileName = ''): ParseImportRe
     ok: true,
     bundle: {
       sourceFormat: 'raycast-combined',
-      sourceLabel: 'Raycast JSON 配置',
-      snippets,
-      quicklinks,
-      notes,
-      clipboard,
+      sourceLabel: fileName.toLowerCase().endsWith('.rayconfig')
+        ? 'Raycast .rayconfig 备份'
+        : 'Raycast JSON 配置',
+      snippets: snippets && snippets.length > 0 ? snippets : undefined,
+      quicklinks: quicklinks && quicklinks.length > 0 ? quicklinks : undefined,
+      notes: notes && notes.length > 0 ? notes : undefined,
+      clipboard: clipboard && clipboard.length > 0 ? clipboard : undefined,
       settings,
       warnings,
     },

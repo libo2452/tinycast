@@ -27,6 +27,12 @@ function normalizeKeyName(key: string, code?: string): string {
   if (key === 'Comma' || code === 'Comma') return ',';
   if (key === 'Period' || code === 'Period') return '.';
   if (key === 'Slash' || code === 'Slash') return '/';
+  if (key === 'Semicolon' || code === 'Semicolon') return ';';
+  if (key === 'Quote' || code === 'Quote') return "'";
+  if (key === 'BracketLeft' || code === 'BracketLeft') return '[';
+  if (key === 'BracketRight' || code === 'BracketRight') return ']';
+  if (key === 'Backslash' || code === 'Backslash') return '\\';
+  if (key === 'Backquote' || code === 'Backquote') return '`';
   if (key === 'Minus' || code === 'Minus') return '-';
   if (key === 'Equal' || code === 'Equal') return '=';
   if (key.startsWith('Arrow')) return key.replace('Arrow', '');

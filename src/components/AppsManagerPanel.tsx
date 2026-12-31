@@ -1,8 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Calculator,
   Check,
   Code2,
+  Eye,
+  EyeOff,
   FileText,
   Folder,
   Globe,
@@ -24,6 +28,7 @@ import {
   CustomAppDraft,
   CustomAppRecord,
   markExistingScannedApps,
+  orderAppsByIds,
   resolveCustomAppPath,
   ScanAppsResult,
   scannedToCustomAppRecord,
@@ -35,12 +40,17 @@ import { AppEntry } from '../data/defaults';
 interface AppsManagerPanelProps {
   builtInApps: AppEntry[];
   customApps: CustomAppRecord[];
+  hiddenAppIds: string[];
+  appOrder: string[];
   appHotkeys: Record<string, string>;
   resolvedPlatform: ResolvedPlatform;
   onAddCustomApp: (record: Omit<CustomAppRecord, 'id'>) => void;
   onAddCustomApps: (records: Omit<CustomAppRecord, 'id'>[]) => void;
   onUpdateCustomApp: (id: string, record: Omit<CustomAppRecord, 'id'>) => void;
   onDeleteCustomApp: (id: string) => void;
+  onToggleHideApp: (id: string) => void;
+  onMoveAppOrder: (id: string, direction: 'up' | 'down') => void;
+  onSetHiddenAppIds: (ids: string[]) => void;
   onGoToHotkeys: () => void;
 }
 
@@ -88,14 +98,32 @@ function SmallAppIcon({ iconKey }: { iconKey: AppIconKey }) {
 export function AppsManagerPanel({
   builtInApps,
   customApps,
+  hiddenAppIds,
+  appOrder,
   appHotkeys,
   resolvedPlatform,
   onAddCustomApp,
   onAddCustomApps,
   onUpdateCustomApp,
   onDeleteCustomApp,
+  onToggleHideApp,
+  onMoveAppOrder,
+  onSetHiddenAppIds,
   onGoToHotkeys,
 }: AppsManagerPanelProps) {
+  const hiddenSet = useMemo(() => new Set(hiddenAppIds), [hiddenAppIds]);
+  const orderedBuiltInApps = useMemo(
+    () => orderAppsByIds(builtInApps, appOrder),
+    [builtInApps, appOrder]
+  );
+  const orderedCustomApps = useMemo(
+    () => orderAppsByIds(customApps, appOrder),
+    [customApps, appOrder]
+  );
+  const hiddenBuiltInCount = useMemo(
+    () => builtInApps.filter((a) => hiddenSet.has(a.id)).length,
+    [builtInApps, hiddenSet]
+  );
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CustomAppDraft>(EMPTY_DRAFT);
@@ -490,7 +518,7 @@ export function AppsManagerPanel({
           </div>
         ) : (
           <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-            {customApps.map((app) => {
+            {orderedCustomApps.map((app, idx) => {
               const hotkey = appHotkeys[app.id];
               const resolvedPath = resolveCustomAppPath(app, resolvedPlatform);
               return (
@@ -516,12 +544,32 @@ export function AppsManagerPanel({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     {hotkey && (
                       <span className="px-1.5 h-5 inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300 mr-1">
                         {formatHotkeyForPlatform(hotkey, resolvedPlatform)}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => onMoveAppOrder(app.id, 'up')}
+                      aria-label={`上移 ${app.name}`}
+                      title="上移"
+                      className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === orderedCustomApps.length - 1}
+                      onClick={() => onMoveAppOrder(app.id, 'down')}
+                      aria-label={`下移 ${app.name}`}
+                      title="下移"
+                      className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEdit(app)}
@@ -546,32 +594,87 @@ export function AppsManagerPanel({
         )}
       </div>
 
-      {/* Built-in Apps Summary */}
+      {/* Built-in Apps Management (Hide & Sort) */}
       <div className="space-y-1.5">
-        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-          内置系统应用（随当前平台自动切换路径）
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            内置系统应用（已显示 {builtInApps.length - hiddenBuiltInCount}/{builtInApps.length}）
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (hiddenBuiltInCount === builtInApps.length) {
+                onSetHiddenAppIds(hiddenAppIds.filter((id) => !builtInApps.some((a) => a.id === id)));
+              } else {
+                const next = new Set(hiddenAppIds);
+                builtInApps.forEach((a) => next.add(a.id));
+                onSetHiddenAppIds([...next]);
+              }
+            }}
+            className="text-[11px] text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
+          >
+            {hiddenBuiltInCount === builtInApps.length ? '全部恢复显示' : '隐藏全部示例'}
+          </button>
+        </div>
         <div className="divide-y divide-slate-200/60 dark:divide-slate-800/60 border-t border-slate-200/70 dark:border-slate-800/70">
-          {builtInApps.map((app) => (
-            <div key={app.id} className="flex items-center justify-between gap-3 py-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <SmallAppIcon iconKey={app.iconKey} />
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                    {app.name}
-                  </p>
-                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                    {app.path}
-                  </p>
+          {orderedBuiltInApps.map((app, idx) => {
+            const isHidden = hiddenSet.has(app.id);
+            return (
+              <div
+                key={app.id}
+                className={`flex items-center justify-between gap-3 py-2 ${isHidden ? 'opacity-50' : ''}`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <SmallAppIcon iconKey={app.iconKey} />
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                      {app.name}
+                      {isHidden && <span className="ml-1.5 text-[10px] font-normal text-slate-500">已隐藏</span>}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {app.path}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {appHotkeys[app.id] && !isHidden && (
+                    <span className="px-1.5 h-5 inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] text-slate-600 dark:text-slate-300 mr-1">
+                      {formatHotkeyForPlatform(appHotkeys[app.id], resolvedPlatform)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => onMoveAppOrder(app.id, 'up')}
+                    aria-label={`上移 ${app.name}`}
+                    title="上移"
+                    className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === orderedBuiltInApps.length - 1}
+                    onClick={() => onMoveAppOrder(app.id, 'down')}
+                    aria-label={`下移 ${app.name}`}
+                    title="下移"
+                    className="w-6 h-6 inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleHideApp(app.id)}
+                    aria-label={isHidden ? `显示 ${app.name}` : `隐藏 ${app.name}`}
+                    title={isHidden ? '恢复在主搜索中显示' : '在主搜索中隐藏'}
+                    className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    {isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
               </div>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                {appHotkeys[app.id]
-                  ? formatHotkeyForPlatform(appHotkeys[app.id], resolvedPlatform)
-                  : app.category}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

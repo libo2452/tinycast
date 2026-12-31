@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Code2, Globe, Monitor, Moon, Pin, Settings, Sun, Terminal, Zap } from 'lucide-react';
+import { Code2, Globe, Monitor, Moon, Pin, Settings, Sun, Terminal, Timer, Zap } from 'lucide-react';
 import { ResolvedPlatform } from '../core/platform';
 import { SimulatedWindow, ThemeMode } from '../data/defaults';
 
@@ -17,6 +17,9 @@ interface DesktopStageProps {
   onCycleTheme: () => void;
   onMoveWindow: (id: string, x: number, y: number) => void;
   onToggleWindowPin: (id: string) => void;
+  pomodoroBadge?: string | null;
+  onOpenPomodoro?: () => void;
+  nativeMode?: boolean;
   children: React.ReactNode;
 }
 
@@ -40,6 +43,9 @@ export function DesktopStage({
   onCycleTheme,
   onMoveWindow,
   onToggleWindowPin,
+  pomodoroBadge = null,
+  onOpenPomodoro,
+  nativeMode = false,
   children,
 }: DesktopStageProps) {
   const [now, setNow] = useState(() => new Date());
@@ -95,6 +101,18 @@ export function DesktopStage({
       <Sun className={isMac ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
     );
 
+  if (nativeMode) {
+    return (
+      <div
+        className="relative w-full h-full overflow-hidden bg-transparent select-none"
+        data-platform={resolvedPlatform}
+        data-shell="tauri-native"
+      >
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div
       className="relative w-full h-full overflow-hidden bg-slate-200 dark:bg-slate-950 select-none"
@@ -144,6 +162,17 @@ export function DesktopStage({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {pomodoroBadge && (
+              <button
+                type="button"
+                onClick={onOpenPomodoro}
+                title="打开番茄计时"
+                className="inline-flex items-center gap-1 px-1.5 h-5 rounded text-[11px] font-mono tabular-nums text-slate-900 bg-slate-200/80 hover:bg-slate-300/80 dark:text-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Timer className="w-3 h-3" />
+                <span>{pomodoroBadge}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onTogglePalette}
@@ -307,6 +336,17 @@ export function DesktopStage({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {pomodoroBadge && (
+              <button
+                type="button"
+                onClick={onOpenPomodoro}
+                title="打开番茄计时"
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[11px] font-mono tabular-nums text-slate-900 bg-slate-200/80 hover:bg-slate-300/80 dark:text-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Timer className="w-3.5 h-3.5" />
+                <span>{pomodoroBadge}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onCycleTheme}

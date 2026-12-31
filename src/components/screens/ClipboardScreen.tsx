@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Code2, Copy, FileText, Link2, Pin, Plus, Trash2 } from 'lucide-react';
 import { ClipboardItem } from '../../data/defaults';
 
 interface ClipboardScreenProps {
   query: string;
   items: ClipboardItem[];
+  pasteBehavior?: 'paste' | 'copy';
   onCopy: (item: ClipboardItem) => void;
   onTogglePin: (id: string) => void;
   onDelete: (id: string) => void;
@@ -31,6 +32,7 @@ function KindIcon({ kind }: { kind: ClipboardItem['kind'] }) {
 export function ClipboardScreen({
   query,
   items,
+  pasteBehavior = 'paste',
   onCopy,
   onTogglePin,
   onDelete,
@@ -39,6 +41,7 @@ export function ClipboardScreen({
   const [filter, setFilter] = useState<ClipFilter>('all');
   const [selectedId, setSelectedId] = useState<string>(items[0]?.id ?? '');
   const [adding, setAdding] = useState(false);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [draft, setDraft] = useState('');
   const [draftKind, setDraftKind] = useState<ClipboardItem['kind']>('text');
   const [formError, setFormError] = useState('');
@@ -56,6 +59,41 @@ export function ClipboardScreen({
   }, [items, filter, query]);
 
   const active = filtered.find((i) => i.id === selectedId) ?? filtered[0] ?? null;
+
+  useEffect(() => {
+    if (active) {
+      itemRefs.current[active.id]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [active]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (adding) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest('[role="dialog"]')) return;
+      if (el && el.tagName === 'SELECT') return;
+      if (el && el.tagName === 'TEXTAREA') return;
+      if (el && el.tagName === 'INPUT' && el.getAttribute('data-palette-search') !== 'true') return;
+      if (filtered.length === 0) return;
+
+      const curIdx = Math.max(
+        0,
+        filtered.findIndex((i) => i.id === active?.id)
+      );
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedId(filtered[(curIdx + 1) % filtered.length].id);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedId(filtered[(curIdx - 1 + filtered.length) % filtered.length].id);
+      } else if (e.key === 'Enter' && active) {
+        e.preventDefault();
+        onCopy(active);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, adding, filtered, onCopy]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,6 +203,9 @@ export function ClipboardScreen({
               return (
                 <button
                   key={item.id}
+                  ref={(node) => {
+                    itemRefs.current[item.id] = node;
+                  }}
                   type="button"
                   onClick={() => setSelectedId(item.id)}
                   onDoubleClick={() => onCopy(item)}
@@ -238,7 +279,7 @@ export function ClipboardScreen({
                   className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  <span>复制内容</span>
+                  <span>{pasteBehavior === 'paste' ? '粘贴回窗口' : '复制内容'}</span>
                 </button>
               </div>
             </>

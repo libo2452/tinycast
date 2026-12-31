@@ -190,3 +190,53 @@ export function scannedToCustomAppRecord(entry: ScannedAppEntry): Omit<CustomApp
     iconKey: APP_ICON_KEYS.includes(entry.iconKey) ? entry.iconKey : 'file',
   };
 }
+
+export function sanitizeStringIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const id = entry.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function orderAppsByIds<T extends { id: string }>(apps: T[], orderIds: string[]): T[] {
+  if (!orderIds.length) return apps;
+  const rank = new Map<string, number>();
+  orderIds.forEach((id, idx) => rank.set(id, idx));
+  return [...apps].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    return ra - rb;
+  });
+}
+
+export function filterVisibleApps<T extends { id: string }>(apps: T[], hiddenIds: string[]): T[] {
+  if (!hiddenIds.length) return apps;
+  const hidden = new Set(hiddenIds);
+  return apps.filter((a) => !hidden.has(a.id));
+}
+
+export function moveIdInOrder(
+  currentIds: string[],
+  existingOrder: string[],
+  targetId: string,
+  direction: 'up' | 'down'
+): string[] {
+  const ordered = [
+    ...existingOrder.filter((id) => currentIds.includes(id)),
+    ...currentIds.filter((id) => !existingOrder.includes(id)),
+  ];
+  const idx = ordered.indexOf(targetId);
+  if (idx === -1) return ordered;
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= ordered.length) return ordered;
+  const next = [...ordered];
+  [next[idx], next[swapIdx]] = [next[swapIdx], next[idx]];
+  return next;
+}

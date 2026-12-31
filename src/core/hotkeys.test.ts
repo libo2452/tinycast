@@ -24,6 +24,22 @@ test('formats keyboard events into normalized hotkey strings', () => {
     formatHotkeyEvent({ key: ',', code: 'Comma', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }),
     'Ctrl+,'
   );
+  assert.equal(
+    formatHotkeyEvent({ key: '“', code: 'BracketLeft', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+    'Alt+['
+  );
+  assert.equal(
+    formatHotkeyEvent({ key: '…', code: 'Semicolon', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+    'Alt+;'
+  );
+  assert.equal(
+    formatHotkeyEvent({ key: 'æ', code: 'Quote', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+    "Alt+'"
+  );
+  assert.equal(
+    formatHotkeyEvent({ key: '`', code: 'Backquote', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false }),
+    'Alt+`'
+  );
 });
 
 test('matches exact modifier state without false positives', () => {

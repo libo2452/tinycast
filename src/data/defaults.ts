@@ -2,12 +2,16 @@ import { AISettings, DEFAULT_AI_SETTINGS } from '../core/aiConfig';
 import { CustomAppRecord } from '../core/apps';
 import { DEFAULT_PALETTE_SIZE } from '../core/paletteWindow';
 import { TargetPlatform } from '../core/platform';
+import { DEFAULT_POMODORO_CONFIG, PomodoroConfig } from '../core/pomodoro';
+import { UsageStatsMap } from '../core/search';
 import { SnippetRecord } from '../core/snippets';
 import { Rect } from '../core/windowLayout';
 
 export type PaletteScreen =
   | 'root'
   | 'ai'
+  | 'translate'
+  | 'pomodoro'
   | 'clipboard'
   | 'snippets'
   | 'windows'
@@ -72,6 +76,7 @@ export interface SimulatedWindow {
 export interface HotkeyBindings {
   togglePalette: string;
   clipboardHistory: string;
+  translateSelection: string;
   windowLeftHalf: string;
   windowRightHalf: string;
   windowMaximize: string;
@@ -84,14 +89,20 @@ export interface TinycastSettings {
   windowGap: number;
   maxClipboardItems: number;
   autoCloseOnRun: boolean;
+  pasteBehavior: 'paste' | 'copy';
+  clipboardWatcherEnabled: boolean;
   paletteAlwaysOnTop: boolean;
   paletteOffset: { x: number; y: number };
   paletteSize: { width: number; height: number };
   pinnedIds: string[];
+  hiddenAppIds: string[];
+  appOrder: string[];
+  usageStats: UsageStatsMap;
   customApps: CustomAppRecord[];
   hotkeys: HotkeyBindings;
   appHotkeys: Record<string, string>;
   ai: AISettings;
+  pomodoro: PomodoroConfig;
 }
 
 export interface EmojiEntry {
@@ -107,14 +118,20 @@ export const DEFAULT_SETTINGS: TinycastSettings = {
   windowGap: 12,
   maxClipboardItems: 100,
   autoCloseOnRun: false,
+  pasteBehavior: 'paste',
+  clipboardWatcherEnabled: true,
   paletteAlwaysOnTop: false,
   paletteOffset: { x: 0, y: 0 },
   paletteSize: { ...DEFAULT_PALETTE_SIZE },
   pinnedIds: ['cmd-ai', 'cmd-clipboard'],
+  hiddenAppIds: [],
+  appOrder: [],
+  usageStats: {},
   customApps: [],
   hotkeys: {
     togglePalette: 'Alt+Space',
     clipboardHistory: 'Alt+V',
+    translateSelection: 'Alt+Shift+D',
     windowLeftHalf: 'Win+Alt+Left',
     windowRightHalf: 'Win+Alt+Right',
     windowMaximize: 'Win+Alt+Enter',
@@ -126,6 +143,7 @@ export const DEFAULT_SETTINGS: TinycastSettings = {
     'app-edge': 'Alt+Shift+B',
   },
   ai: DEFAULT_AI_SETTINGS,
+  pomodoro: DEFAULT_POMODORO_CONFIG,
 };
 
 export const SEED_APPS: AppEntry[] = [

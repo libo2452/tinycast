@@ -308,14 +308,16 @@ pub fn launch_app(path: String) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn open_url(url: String) -> Result<bool, String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Only http/https URLs are allowed".into());
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return Err("仅支持 http:// 或 https:// 链接".into());
     }
 
     #[cfg(windows)]
     {
         Command::new("cmd")
-            .args(["/C", "start", "", &url])
+            .args(["/C", "start", "", trimmed])
             .spawn()
             .map_err(|e| e.to_string())?;
         return Ok(true);
@@ -324,7 +326,7 @@ pub fn open_url(url: String) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
-            .arg(&url)
+            .arg(trimmed)
             .spawn()
             .map_err(|e| e.to_string())?;
         return Ok(true);
@@ -332,7 +334,7 @@ pub fn open_url(url: String) -> Result<bool, String> {
 
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = url;
+        let _ = trimmed;
         Ok(false)
     }
 }
