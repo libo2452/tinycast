@@ -170,6 +170,37 @@ export const tauriBridge = {
     }
   },
 
+  async setClipboardPrivacyConfig(ignoreSecrets: boolean, ignoredApps: string[]): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeIfTauri<void>('set_clipboard_privacy_config', { ignoreSecrets, ignoredApps });
+    } catch {
+      // Ignore privacy sync errors in older shells
+    }
+  },
+
+  async setAutoHideOnBlur(enabled: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await invokeIfTauri<void>('set_auto_hide_on_blur', { enabled });
+    } catch {
+      // Ignore auto-hide sync errors in older shells
+    }
+  },
+
+  async setAutostartEnabled(enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+    if (!isTauriRuntime()) return { ok: true };
+    try {
+      await invokeIfTauri<boolean>('set_autostart_enabled', { enabled });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
   async readSelectedText(): Promise<{ text: string; error?: string; via: string }> {
     if (isTauriRuntime()) {
       try {

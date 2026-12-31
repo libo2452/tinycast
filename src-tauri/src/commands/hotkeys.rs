@@ -37,6 +37,7 @@ pub enum HotkeyAction {
     TogglePalette,
     ClipboardHistory,
     TranslateSelection,
+    OpenNotes,
     OpenSettings,
     WindowLayout(WindowLayoutAction),
     LaunchApp(String),
@@ -160,6 +161,7 @@ fn build_action(item: &HotkeySyncItem) -> Option<HotkeyAction> {
         "sys:togglePalette" => Some(HotkeyAction::TogglePalette),
         "sys:clipboardHistory" => Some(HotkeyAction::ClipboardHistory),
         "sys:translateSelection" => Some(HotkeyAction::TranslateSelection),
+        "sys:openNotes" => Some(HotkeyAction::OpenNotes),
         "sys:openSettings" => Some(HotkeyAction::OpenSettings),
         "sys:windowLeftHalf" => Some(HotkeyAction::WindowLayout(WindowLayoutAction::LeftHalf)),
         "sys:windowRightHalf" => Some(HotkeyAction::WindowLayout(WindowLayoutAction::RightHalf)),
@@ -220,6 +222,13 @@ pub fn dispatch_hotkey_action(app: &AppHandle, shortcut: &Shortcut) {
                 }
                 emit_palette_event(&app_clone, "tinycast://translate-selection", &selected);
             });
+        }
+        HotkeyAction::OpenNotes => {
+            if let Some(win) = app.get_webview_window("palette") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            emit_palette_event(app, "tinycast://navigate", "notes");
         }
         HotkeyAction::OpenSettings => {
             if let Some(win) = app.get_webview_window("palette") {

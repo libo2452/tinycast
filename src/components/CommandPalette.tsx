@@ -115,6 +115,7 @@ interface CommandPaletteProps {
   onCopyClipboard: (item: ClipboardItem) => void;
   onTogglePinClipboard: (id: string) => void;
   onDeleteClipboard: (id: string) => void;
+  onClearClipboardUnpinned: () => void;
   onAddClipboard: (content: string, kind: ClipboardItem['kind']) => void;
   onAddSnippet: (s: Omit<SnippetRecord, 'id'>) => void;
   onDeleteSnippet: (id: string) => void;
@@ -124,7 +125,10 @@ interface CommandPaletteProps {
   onAddQuicklink: (ql: Omit<QuicklinkRecord, 'id'>) => void;
   onDeleteQuicklink: (id: string) => void;
   onCreateNote: () => void;
+  onSaveAINote: (title: string, content: string) => void;
   onUpdateNote: (id: string, patch: Partial<Pick<NoteRecord, 'title' | 'content'>>) => void;
+  onTogglePinNote: (id: string) => void;
+  onExportNote: (note: NoteRecord) => void;
   onDeleteNote: (id: string) => void;
   onCopyEmoji: (emoji: EmojiEntry) => void;
   onRecordUsage: (id: string) => void;
@@ -219,6 +223,7 @@ export function CommandPalette({
   onCopyClipboard,
   onTogglePinClipboard,
   onDeleteClipboard,
+  onClearClipboardUnpinned,
   onAddClipboard,
   onAddSnippet,
   onDeleteSnippet,
@@ -228,7 +233,10 @@ export function CommandPalette({
   onAddQuicklink,
   onDeleteQuicklink,
   onCreateNote,
+  onSaveAINote,
   onUpdateNote,
+  onTogglePinNote,
+  onExportNote,
   onDeleteNote,
   onCopyEmoji,
   onRecordUsage,
@@ -442,6 +450,7 @@ export function CommandPalette({
         keywords: ['note', 'markdown', 'scratchpad', '便签', '笔记'],
         group: '核心工具',
         hint: '命令',
+        shortcut: settings.hotkeys.openNotes,
         categoryWeight: 34,
         icon: <FileText className="w-4 h-4 text-slate-700 dark:text-slate-200" />,
         run: () => onNavigate('notes'),
@@ -647,6 +656,7 @@ export function CommandPalette({
     quicklinks,
     resolvedTheme,
     settings.hotkeys.clipboardHistory,
+    settings.hotkeys.openNotes,
     settings.hotkeys.openSettings,
     settings.hotkeys.translateSelection,
     settings.hotkeys.windowLeftHalf,
@@ -1095,6 +1105,8 @@ export function CommandPalette({
           onUpdateAISettings={onUpdateAISettings}
           onOpenAISettings={() => onOpenSettings('ai')}
           onCopyText={onCopyText}
+          onSaveAsNote={onSaveAINote}
+          onSaveAsSnippet={onSaveTranslationAsSnippet}
         />
       )}
 
@@ -1142,6 +1154,7 @@ export function CommandPalette({
           onCopy={onCopyClipboard}
           onTogglePin={onTogglePinClipboard}
           onDelete={onDeleteClipboard}
+          onClearUnpinned={onClearClipboardUnpinned}
           onAdd={onAddClipboard}
         />
       )}
@@ -1182,6 +1195,8 @@ export function CommandPalette({
           notes={notes}
           onCreate={onCreateNote}
           onUpdate={onUpdateNote}
+          onTogglePin={onTogglePinNote}
+          onExport={onExportNote}
           onDelete={onDeleteNote}
         />
       )}

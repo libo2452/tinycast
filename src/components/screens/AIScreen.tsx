@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Copy, CornerDownLeft, SlidersHorizontal, Sparkles, Square, Trash2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Check,
+  Copy,
+  CornerDownLeft,
+  FilePlus2,
+  Pencil,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { buildNoteFromAIReply, streamAIChat } from '../../core/aiClient';
 import {
   AI_PRESETS,
   AIPresetId,
@@ -20,6 +33,8 @@ interface AIScreenProps {
   onUpdateAISettings: (patch: Partial<AISettings>) => void;
   onOpenAISettings: () => void;
   onCopyText: (text: string, label: string) => void;
+  onSaveAsNote: (title: string, content: string) => void;
+  onSaveAsSnippet: (snippet: { name: string; keyword: string; template: string; category: string }) => void;
 }
 
 /**
@@ -94,13 +109,25 @@ export function AIScreen({
   onUpdateAISettings,
   onOpenAISettings,
   onCopyText,
+  onSaveAsNote,
+  onSaveAsSnippet,
 }: AIScreenProps) {
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [editingPrompt, setEditingPrompt] = useState(false);
+  const [snippetTargetId, setSnippetTargetId] = useState<string | null>(null);
+  const [snippetKeyword, setSnippetKeyword] = useState('!ai');
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const snippetInputRef = useRef<HTMLInputElement>(null);
   const activeCustomModel = getActiveCustomModel(aiSettings);
+
+  useEffect(() => {
+    if (snippetTargetId) {
+      window.requestAnimationFrame(() => snippetInputRef.current?.focus());
+    }
+  }, [snippetTargetId]);
 
   const sendPrompt = async (rawPrompt: string) => {
     const prompt = rawPrompt.trim();
@@ -139,72 +166,25 @@ export function AIScreen({
     abortRef.current = controller;
 
     try {
-      const response = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: historyForApi,
-          customModel: {
-            baseUrl: activeCustomModel.baseUrl,
-            modelId: activeCustomModel.modelId,
-            temperature: activeCustomModel.temperature,
-            maxTokens: activeCustomModel.maxTokens,
-          },
-          systemInstruction: resolveSystemInstruction(aiSettings),
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let msg = `请求失败（HTTP ${response.status}）`;
-        try {
-          const data = (await response.json()) as { error?: string };
-          if (data.error) msg = data.error;
-        } catch {
-          // Keep default HTTP message
-        }
-        throw new Error(msg);
-      }
-
-      if (!response.body) {
-        throw new Error('服务端未返回流式响应。');
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
       let accumulated = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr) continue;
-          const payload = JSON.parse(payloadStr) as {
-            type?: string;
-            text?: string;
-            error?: string;
-          };
-          if (payload.type === 'error') {
-            throw new Error(payload.error || 'AI 响应出错');
-          }
-          if (payload.type === 'delta' && payload.text) {
-            accumulated += payload.text;
-            const snapshot = accumulated;
-            onUpdateMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m))
-            );
-          }
-        }
-      }
+      await streamAIChat(
+        {
+          messages: historyForApi,
+          baseUrl: activeCustomModel.baseUrl,
+          modelId: activeCustomModel.modelId,
+          temperature: activeCustomModel.temperature,
+          maxTokens: activeCustomModel.maxTokens,
+          systemInstruction: resolveSystemInstruction(aiSettings),
+        },
+        (chunk) => {
+          accumulated += chunk;
+          const snapshot = accumulated;
+          onUpdateMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: snapshot } : m))
+          );
+        },
+        controller.signal
+      );
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
@@ -297,7 +277,11 @@ export function AIScreen({
           )}
           <select
             value={aiSettings.preset}
-            onChange={(e) => onUpdateAISettings({ preset: e.target.value as AIPresetId })}
+            onChange={(e) => {
+              const nextPreset = e.target.value as AIPresetId;
+              onUpdateAISettings({ preset: nextPreset });
+              if (nextPreset === 'custom') setEditingPrompt(true);
+            }}
             aria-label="选择 AI 角色预设"
             className="h-7 px-2 rounded-md text-xs bg-slate-100 text-slate-700 border border-slate-200/80 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700/80 dark:hover:bg-slate-700/80 outline-none cursor-pointer shrink-0"
           >
@@ -307,9 +291,22 @@ export function AIScreen({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => setEditingPrompt((v) => !v)}
+            aria-label="编辑角色提示词"
+            title="快速编辑自定义角色模板"
+            className={`w-7 h-7 inline-flex items-center justify-center rounded-md cursor-pointer shrink-0 ${
+              editingPrompt
+                ? 'bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100'
+                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Pencil className="w-3 h-3" />
+          </button>
           {activeCustomModel && (
-            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap pl-1">
-              温度：{activeCustomModel.temperature}
+            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap pl-0.5 tabular-nums">
+              {activeCustomModel.temperature}
             </span>
           )}
         </div>
@@ -340,6 +337,30 @@ export function AIScreen({
         </div>
       </div>
 
+      {/* Inline custom role template editor */}
+      {editingPrompt && (
+        <div className="px-4 py-2 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/80 dark:bg-slate-950/60 flex items-center gap-2">
+          <input
+            type="text"
+            value={aiSettings.customSystemPrompt}
+            onChange={(e) =>
+              onUpdateAISettings({ preset: 'custom', customSystemPrompt: e.target.value })
+            }
+            maxLength={2000}
+            placeholder="自定义角色提示词（如：请始终用精炼的中文要点回答，保留代码命令）…"
+            aria-label="自定义角色提示词"
+            className="flex-1 h-7 px-2.5 rounded-md text-[11px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:border-slate-500"
+          />
+          <button
+            type="button"
+            onClick={() => setEditingPrompt(false)}
+            className="h-7 px-2.5 rounded-md text-[11px] font-medium bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 cursor-pointer shrink-0"
+          >
+            完成
+          </button>
+        </div>
+      )}
+
       {/* Transcript */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto palette-scroll p-3.5 space-y-3">
         {messages.length === 0 ? (
@@ -368,36 +389,116 @@ export function AIScreen({
             </div>
           </div>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`flex flex-col gap-1 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-            >
+          messages.map((msg, msgIdx) => {
+            const prevUserMsg =
+              msg.role === 'assistant'
+                ? [...messages.slice(0, msgIdx)].reverse().find((m) => m.role === 'user')?.content
+                : undefined;
+            const isSavingSnip = snippetTargetId === msg.id;
+            const confirmSaveSnippet = () => {
+              const kw = snippetKeyword.trim() || '!ai';
+              const { title } = buildNoteFromAIReply(msg.content, prevUserMsg);
+              onSaveAsSnippet({
+                name: title,
+                keyword: kw,
+                template: msg.content.trim(),
+                category: 'AI',
+              });
+              setSnippetTargetId(null);
+              setSnippetKeyword('!ai');
+            };
+            return (
               <div
-                className={`max-w-[90%] rounded-xl px-3.5 py-2.5 ${
-                  msg.role === 'user'
-                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                    : 'bg-slate-100/90 text-slate-800 dark:bg-slate-800/80 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700/60'
-                }`}
+                key={msg.id}
+                className={`flex flex-col gap-1 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
-                {msg.content ? (
-                  <FormattedMessage content={msg.content} />
-                ) : (
-                  <span className="text-xs text-slate-500 dark:text-slate-400">思考中…</span>
+                <div
+                  className={`max-w-[90%] rounded-xl px-3.5 py-2.5 ${
+                    msg.role === 'user'
+                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                      : 'bg-slate-100/90 text-slate-800 dark:bg-slate-800/80 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700/60'
+                  }`}
+                >
+                  {msg.content ? (
+                    <FormattedMessage content={msg.content} />
+                  ) : (
+                    <span className="text-xs text-slate-500 dark:text-slate-400">思考中…</span>
+                  )}
+                </div>
+                {msg.role === 'assistant' && msg.content && (
+                  <div className="flex flex-wrap items-center gap-1.5 px-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onCopyText(msg.content, '已复制 AI 回复')}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>复制</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const note = buildNoteFromAIReply(msg.content, prevUserMsg);
+                        onSaveAsNote(note.title, note.content);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                    >
+                      <FilePlus2 className="w-3 h-3" />
+                      <span>存为便签</span>
+                    </button>
+                    {isSavingSnip ? (
+                      <div className="inline-flex items-center gap-1">
+                        <input
+                          ref={snippetInputRef}
+                          type="text"
+                          value={snippetKeyword}
+                          onChange={(e) => setSnippetKeyword(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              confirmSaveSnippet();
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setSnippetTargetId(null);
+                            }
+                          }}
+                          placeholder="!ai"
+                          aria-label="AI 片段触发词"
+                          className="w-20 h-6 px-1.5 rounded text-[11px] font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={confirmSaveSnippet}
+                          aria-label="确认存为片段"
+                          className="w-5 h-5 inline-flex items-center justify-center rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSnippetTargetId(null)}
+                          aria-label="取消存为片段"
+                          className="w-5 h-5 inline-flex items-center justify-center rounded text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSnippetTargetId(msg.id)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3 h-3" />
+                        <span>存为片段</span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-              {msg.role === 'assistant' && msg.content && (
-                <button
-                  type="button"
-                  onClick={() => onCopyText(msg.content, '已复制 AI 回复')}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
-                >
-                  <Copy className="w-3 h-3" />
-                  <span>复制</span>
-                </button>
-              )}
-            </div>
-          ))
+            );
+          })
         )}
 
         {error && (

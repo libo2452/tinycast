@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { CustomAppRecord } from '../core/apps';
+import { parseIgnoredAppsInput } from '../core/clipboardFilter';
 import {
   buildRaycastCompatibleExport,
   buildTinycastExport,
@@ -100,6 +101,7 @@ const HOTKEY_LABELS: { key: keyof HotkeyBindings; label: string; desc: string }[
   { key: 'togglePalette', label: '唤出命令面板', desc: '全局显示或隐藏主搜索框' },
   { key: 'clipboardHistory', label: '剪贴板历史', desc: '直达剪贴板检索界面' },
   { key: 'translateSelection', label: '划词翻译', desc: '读取当前选中文字并调用 AI 翻译' },
+  { key: 'openNotes', label: '快速便签', desc: '直达 Markdown 便签进行记录' },
   { key: 'windowLeftHalf', label: '窗口左半屏', desc: '将当前前台窗口贴靠左侧' },
   { key: 'windowRightHalf', label: '窗口右半屏', desc: '将当前前台窗口贴靠右侧' },
   { key: 'windowMaximize', label: '窗口最大化', desc: '铺满可用工作区（保留间距）' },
@@ -421,6 +423,84 @@ export function SettingsModal({
                       {settings.windowGap}px
                     </span>
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">失焦自动隐藏主面板</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      点击其他窗口时自动收起面板（置顶状态下不会收起）
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.autoHideOnBlur}
+                    onClick={() => onUpdate({ autoHideOnBlur: !settings.autoHideOnBlur })}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                      settings.autoHideOnBlur
+                        ? 'bg-slate-900 dark:bg-slate-100'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white dark:bg-slate-900 shadow-xs transition-transform ${
+                        settings.autoHideOnBlur ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">开机自动启动</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      桌面端登录系统后自动在后台启动（macOS LaunchAgent / Windows Run）
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.autostartEnabled}
+                    onClick={() => onUpdate({ autostartEnabled: !settings.autostartEnabled })}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                      settings.autostartEnabled
+                        ? 'bg-slate-900 dark:bg-slate-100'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white dark:bg-slate-900 shadow-xs transition-transform ${
+                        settings.autostartEnabled ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">持久化 Quick AI 对话历史</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      重启或刷新后保留最近 60 条对话记录（仅存本地）
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.aiPersistHistory}
+                    onClick={() => onUpdate({ aiPersistHistory: !settings.aiPersistHistory })}
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                      settings.aiPersistHistory
+                        ? 'bg-slate-900 dark:bg-slate-100'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white dark:bg-slate-900 shadow-xs transition-transform ${
+                        settings.aiPersistHistory ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
@@ -779,6 +859,51 @@ export function SettingsModal({
 
                 <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
                   <div>
+                    <p className="text-xs font-medium text-slate-900 dark:text-slate-100">忽略敏感密钥内容</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      自动跳过 API Key、私钥和长 Bearer Token，避免明文写入剪贴板历史
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.clipboardIgnoreSecrets}
+                    onClick={() =>
+                      onUpdate({ clipboardIgnoreSecrets: !settings.clipboardIgnoreSecrets })
+                    }
+                    className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 ${
+                      settings.clipboardIgnoreSecrets
+                        ? 'bg-slate-900 dark:bg-slate-100'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white dark:bg-slate-900 shadow-xs transition-transform ${
+                        settings.clipboardIgnoreSecrets ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <p className="text-xs font-medium text-slate-900 dark:text-slate-100">忽略的应用列表（隐私保护）</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    来自以下应用的复制内容不会记录（逗号分隔，不区分大小写）
+                  </p>
+                  <input
+                    type="text"
+                    value={settings.clipboardIgnoredApps.join(', ')}
+                    onChange={(e) =>
+                      onUpdate({ clipboardIgnoredApps: parseIgnoredAppsInput(e.target.value) })
+                    }
+                    aria-label="忽略剪贴板来源应用"
+                    placeholder="1password, bitwarden, keepassxc, keychain"
+                    className="w-full h-8 px-2.5 rounded-lg text-xs font-mono bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 outline-none focus:border-slate-400"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                  <div>
                     <p className="text-xs font-medium text-slate-900 dark:text-slate-100">最大保留条数</p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       已置顶记录不受上限清理影响
@@ -1089,6 +1214,8 @@ export function SettingsModal({
                 <div className="rounded-xl p-3.5 bg-slate-100/80 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 font-mono text-[11px] leading-relaxed space-y-1">
                   <div>src/core/apps.ts — 自定义跨平台应用校验、路径映射与持久化</div>
                   <div>src-tauri/src/lib.rs — 系统托盘菜单、Accessory 模式与窗口置顶</div>
+                  <div>src-tauri/src/commands/ai.rs — 原生 HTTPS AI 流式请求与开机自启</div>
+                  <div>src-tauri/src/commands/clipboard.rs — 剪贴板监听与密码管理器隐私过滤</div>
                   <div>src-tauri/src/commands/hotkeys.rs — 动态全局热键同步与动作分发</div>
                   <div>src-tauri/src/commands/launcher.rs — 系统应用自动扫描与启动（Win / macOS）</div>
                   <div>src-tauri/src/commands/window_mgr.rs — Win32 DWM / macOS 辅助功能贴靠</div>
@@ -1100,13 +1227,11 @@ export function SettingsModal({
                     Windows / macOS 本机运行与打包（推荐 Node.js 22.14.0 LTS）
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    最低要求 Node.js 20.19.0 或 &gt;=22.12.0（根目录已附 .nvmrc）；已将 esbuild 对齐至 ^0.28.0 解决 npm install 的 ERESOLVE 冲突。
+                    最低要求 Node.js 20.19.0 或 &gt;=22.12.0；打包前可运行 npm run check:icons 自检全套 PNG / ICNS / ICO 图标资源。独立桌面端使用系统环境变量或应用目录 .env 中的 CUSTOM_AI_API_KEY。
                   </p>
                   <div className="rounded-xl p-3.5 bg-slate-900 text-slate-100 font-mono text-[11px] leading-relaxed overflow-x-auto">
-                    <div>nvm use  # Node.js 22.14.0 (最低 20.19.0 / &gt;=22.12.0)</div>
                     <div>npm install</div>
-                    <div>npm install -D @tauri-apps/cli</div>
-                    <div>npx tauri icon ./app-icon.png  # 可选：首次打包生成图标</div>
+                    <div>npm run check:icons</div>
                     <div>npx tauri dev</div>
                     <div>npx tauri build</div>
                   </div>

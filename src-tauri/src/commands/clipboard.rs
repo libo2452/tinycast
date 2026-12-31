@@ -9,15 +9,40 @@ use crate::emit_palette_event;
 
 pub struct PalettePinState(pub AtomicBool);
 
+pub struct AutoHideOnBlurState(pub AtomicBool);
+
 pub struct ClipboardWatcherState {
     pub enabled: AtomicBool,
+    pub ignore_secrets: AtomicBool,
+    pub ignored_apps: Mutex<Vec<String>>,
     pub last_seen: Mutex<String>,
+}
+
+fn default_ignored_apps() -> Vec<String> {
+    vec![
+        "1password",
+        "bitwarden",
+        "keepass",
+        "keepassxc",
+        "keychain",
+        "lastpass",
+        "dashlane",
+        "enpass",
+        "proton pass",
+        "apple passwords",
+        "passwords",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 impl Default for ClipboardWatcherState {
     fn default() -> Self {
         Self {
             enabled: AtomicBool::new(true),
+            ignore_secrets: AtomicBool::new(true),
+            ignored_apps: Mutex::new(default_ignored_apps()),
             last_seen: Mutex::new(String::new()),
         }
     }
@@ -35,6 +60,92 @@ fn record_last_seen(state: &ClipboardWatcherState, text: &str) {
     if let Ok(mut guard) = state.last_seen.lock() {
         *guard = text.to_string();
     }
+}
+
+fn frontmost_app_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "tell application \"System Events\" to get name of first application process whose frontmost is true",
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return if name.is_empty() { None } else { Some(name) };
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len <= 0 {
+            return None;
+        }
+        let title = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+        return if title.is_empty() { None } else { Some(title) };
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}
+
+fn looks_like_secret(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("PRIVATE KEY-----") && trimmed.contains("-----BEGIN ") {
+        return true;
+    }
+    let prefixes = [
+        "sk-",
+        "sk-ant-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AKIA",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "AIza",
+        "sk_live_",
+    ];
+    for token in trimmed.split_whitespace() {
+        let clean = token.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+        for prefix in prefixes {
+            if let Some(rest) = clean.strip_prefix(prefix) {
+                if prefix == "AKIA" && rest.len() == 16 && rest.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return true;
+                }
+                if prefix != "AKIA" && rest.len() >= 18 {
+                    return true;
+                }
+            }
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower.find("bearer ") {
+        let rest = trimmed[idx + 7..].split_whitespace().next().unwrap_or("");
+        if rest.len() >= 24 {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn spawn_clipboard_watcher(app: AppHandle) {
@@ -73,9 +184,30 @@ pub fn spawn_clipboard_watcher(app: AppHandle) {
             Err(_) => false,
         };
 
-        if should_emit {
-            emit_palette_event(&app, "tinycast://clipboard-changed", &text);
+        if !should_emit {
+            continue;
         }
+
+        // Apply privacy filters (ignored password manager apps + secret heuristics)
+        let ignored_app = if let Some(app_name) = frontmost_app_name() {
+            let lower = app_name.to_ascii_lowercase();
+            state
+                .ignored_apps
+                .lock()
+                .ok()
+                .map(|list| list.iter().any(|p| !p.is_empty() && lower.contains(p)))
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if ignored_app {
+            continue;
+        }
+        if state.ignore_secrets.load(Ordering::Relaxed) && looks_like_secret(&text) {
+            continue;
+        }
+
+        emit_palette_event(&app, "tinycast://clipboard-changed", &text);
     });
 }
 
@@ -86,6 +218,24 @@ pub fn set_clipboard_watcher_enabled(
 ) -> Result<bool, String> {
     state.enabled.store(enabled, Ordering::Relaxed);
     Ok(enabled)
+}
+
+#[tauri::command]
+pub fn set_clipboard_privacy_config(
+    state: tauri::State<'_, ClipboardWatcherState>,
+    ignore_secrets: bool,
+    ignored_apps: Vec<String>,
+) -> Result<(), String> {
+    state.ignore_secrets.store(ignore_secrets, Ordering::Relaxed);
+    if let Ok(mut guard) = state.ignored_apps.lock() {
+        *guard = ignored_apps
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .take(40)
+            .collect();
+    }
+    Ok(())
 }
 
 #[tauri::command]

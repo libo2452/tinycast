@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Columns2, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Columns2, Download, Eye, Pencil, Pin, Plus, Trash2 } from 'lucide-react';
 import { NoteRecord } from '../../data/defaults';
 import { MarkdownView } from '../MarkdownView';
 
@@ -10,6 +10,8 @@ interface NotesScreenProps {
   notes: NoteRecord[];
   onCreate: () => void;
   onUpdate: (id: string, patch: Partial<Pick<NoteRecord, 'title' | 'content'>>) => void;
+  onTogglePin: (id: string) => void;
+  onExport: (note: NoteRecord) => void;
   onDelete: (id: string) => void;
 }
 
@@ -19,16 +21,26 @@ const VIEW_MODES: { id: NoteViewMode; label: string; icon: React.ComponentType<{
   { id: 'preview', label: '预览', icon: Eye },
 ];
 
-export function NotesScreen({ query, notes, onCreate, onUpdate, onDelete }: NotesScreenProps) {
+export function NotesScreen({
+  query,
+  notes,
+  onCreate,
+  onUpdate,
+  onTogglePin,
+  onExport,
+  onDelete,
+}: NotesScreenProps) {
   const [selectedId, setSelectedId] = useState(notes[0]?.id ?? '');
   const [viewMode, setViewMode] = useState<NoteViewMode>('preview');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return notes;
-    return notes.filter(
-      (n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)
-    );
+    return [...notes]
+      .filter((n) => {
+        if (!q) return true;
+        return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
+      })
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt);
   }, [notes, query]);
 
   const active = filtered.find((n) => n.id === selectedId) ?? filtered[0] ?? null;
@@ -37,6 +49,18 @@ export function NotesScreen({ query, notes, onCreate, onUpdate, onDelete }: Note
     onCreate();
     setViewMode('edit');
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        onCreate();
+        setViewMode('edit');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCreate]);
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-12 h-[390px]">
@@ -72,7 +96,10 @@ export function NotesScreen({ query, notes, onCreate, onUpdate, onDelete }: Note
                     : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/50'
                 }`}
               >
-                <p className="text-xs font-medium truncate">{note.title || '无标题便签'}</p>
+                <div className="flex items-center justify-between gap-1.5">
+                  <p className="text-xs font-medium truncate">{note.title || '无标题便签'}</p>
+                  {note.pinned && <Pin className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0" />}
+                </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                   {note.content.replace(/[#\-*`>\[\]|]/g, ' ').replace(/\s+/g, ' ').trim() || '空白内容'}
                 </p>
@@ -117,6 +144,28 @@ export function NotesScreen({ query, notes, onCreate, onUpdate, onDelete }: Note
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={() => onTogglePin(active.id)}
+                aria-label={active.pinned ? `取消置顶 ${active.title}` : `置顶便签 ${active.title}`}
+                title={active.pinned ? '取消置顶' : '置顶便签'}
+                className={`w-7 h-7 inline-flex items-center justify-center rounded-md cursor-pointer shrink-0 ${
+                  active.pinned
+                    ? 'bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Pin className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onExport(active)}
+                aria-label={`导出 Markdown ${active.title}`}
+                title="导出为 .md 文件"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => onDelete(active.id)}

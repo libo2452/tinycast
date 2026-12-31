@@ -3,14 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isTauriRuntime, tauriBridge } from './bridge/tauriBridge';
+import { sanitizeAIMessages, sanitizeMarkdownFilename } from './core/aiClient';
 import {
   AISettings,
   DEFAULT_AI_SETTINGS,
   getActiveAIModelLabel,
   sanitizeAISettings,
 } from './core/aiConfig';
+import {
+  DEFAULT_IGNORED_CLIPBOARD_APPS,
+  sanitizeIgnoredApps,
+  shouldIgnoreClipboardText,
+} from './core/clipboardFilter';
 import {
   CustomAppRecord,
   filterVisibleApps,
@@ -104,6 +110,7 @@ interface PersistedState {
   pomodoroState?: PomodoroState;
   pomodoroHistory?: PomodoroSessionRecord[];
   translationHistory?: TranslationRecord[];
+  aiMessages?: AIMessage[];
 }
 
 function playPomodoroChime() {
@@ -169,6 +176,14 @@ function loadState(): PersistedState {
         customApps: sanitizeCustomApps(parsed.settings?.customApps),
         pasteBehavior: parsed.settings?.pasteBehavior === 'copy' ? 'copy' : 'paste',
         clipboardWatcherEnabled: parsed.settings?.clipboardWatcherEnabled !== false,
+        clipboardIgnoreSecrets: parsed.settings?.clipboardIgnoreSecrets !== false,
+        clipboardIgnoredApps:
+          parsed.settings?.clipboardIgnoredApps !== undefined
+            ? sanitizeIgnoredApps(parsed.settings.clipboardIgnoredApps)
+            : [...DEFAULT_IGNORED_CLIPBOARD_APPS],
+        autoHideOnBlur: parsed.settings?.autoHideOnBlur !== false,
+        autostartEnabled: Boolean(parsed.settings?.autostartEnabled),
+        aiPersistHistory: parsed.settings?.aiPersistHistory !== false,
         hiddenAppIds: sanitizeStringIdList(parsed.settings?.hiddenAppIds),
         appOrder: sanitizeStringIdList(parsed.settings?.appOrder),
         usageStats: sanitizeUsageStats(parsed.settings?.usageStats),
@@ -190,6 +205,10 @@ function loadState(): PersistedState {
       pomodoroState: sanitizePomodoroState(parsed.pomodoroState, pomodoroConfig),
       pomodoroHistory: sanitizePomodoroHistory(parsed.pomodoroHistory),
       translationHistory: sanitizeTranslationHistory(parsed.translationHistory),
+      aiMessages:
+        parsed.settings?.aiPersistHistory !== false
+          ? sanitizeAIMessages(parsed.aiMessages)
+          : [],
     };
   } catch {
     return {
@@ -201,6 +220,7 @@ function loadState(): PersistedState {
       pomodoroState: createInitialPomodoroState(DEFAULT_POMODORO_CONFIG),
       pomodoroHistory: [],
       translationHistory: [],
+      aiMessages: [],
     };
   }
 }
@@ -223,7 +243,9 @@ export default function App() {
     () => initial.translationHistory ?? []
   );
   const [pendingTranslateText, setPendingTranslateText] = useState<string | null>(null);
-  const [aiMessages, setAIMessages] = useState<AIMessage[]>([]);
+  const [aiMessages, setAIMessages] = useState<AIMessage[]>(
+    () => initial.aiMessages ?? []
+  );
   const [pendingAIPrompt, setPendingAIPrompt] = useState<string | null>(null);
   const [windows, setWindows] = useState<SimulatedWindow[]>(SEED_WINDOWS);
   const [activeWindowId, setActiveWindowId] = useState<string>(SEED_WINDOWS[0].id);
@@ -366,6 +388,11 @@ export default function App() {
       } else if (event === 'tinycast://clipboard-changed' && typeof payload === 'string') {
         const raw = payload;
         if (!raw.trim()) return;
+        const privacyCheck = shouldIgnoreClipboardText(raw, {
+          ignoreSecrets: settings.clipboardIgnoreSecrets,
+          ignoredApps: settings.clipboardIgnoredApps,
+        });
+        if (privacyCheck.ignore) return;
         setClipboard((prev) => {
           const topUnpinned = prev.find((i) => !i.pinned);
           if (topUnpinned && topUnpinned.content === raw) return prev;
@@ -386,13 +413,48 @@ export default function App() {
         });
       }
     });
-  }, [isNativeShell, settings.maxClipboardItems, settings.pomodoro]);
+  }, [
+    isNativeShell,
+    settings.clipboardIgnoreSecrets,
+    settings.clipboardIgnoredApps,
+    settings.maxClipboardItems,
+    settings.pomodoro,
+  ]);
 
-  // Keep native clipboard watcher enabled/disabled state in sync with settings
+  // Keep native clipboard watcher, privacy filters, and auto-hide synced
   useEffect(() => {
     if (!isNativeShell) return;
     void tauriBridge.setClipboardWatcherEnabled(settings.clipboardWatcherEnabled);
   }, [isNativeShell, settings.clipboardWatcherEnabled]);
+
+  useEffect(() => {
+    if (!isNativeShell) return;
+    void tauriBridge.setClipboardPrivacyConfig(
+      settings.clipboardIgnoreSecrets,
+      settings.clipboardIgnoredApps
+    );
+  }, [isNativeShell, settings.clipboardIgnoreSecrets, settings.clipboardIgnoredApps]);
+
+  useEffect(() => {
+    if (!isNativeShell) return;
+    void tauriBridge.setAutoHideOnBlur(settings.autoHideOnBlur);
+  }, [isNativeShell, settings.autoHideOnBlur]);
+
+  const lastAutostartRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!isNativeShell) return;
+    if (lastAutostartRef.current === null && !settings.autostartEnabled) {
+      lastAutostartRef.current = false;
+      return;
+    }
+    if (lastAutostartRef.current === settings.autostartEnabled) return;
+    lastAutostartRef.current = settings.autostartEnabled;
+    void tauriBridge.setAutostartEnabled(settings.autostartEnabled).then((res) => {
+      if (!res.ok && res.error) {
+        showToast(`开机自启设置失败：${res.error}`);
+      }
+    });
+  }, [isNativeShell, settings.autostartEnabled, showToast]);
 
   // Wall-clock Pomodoro ticker + tray/menu bar countdown sync
   useEffect(() => {
@@ -450,12 +512,23 @@ export default function App() {
         pomodoroState,
         pomodoroHistory,
         translationHistory,
+        aiMessages: settings.aiPersistHistory ? sanitizeAIMessages(aiMessages) : [],
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors
     }
-  }, [settings, clipboard, snippets, quicklinks, notes, pomodoroState, pomodoroHistory, translationHistory]);
+  }, [
+    settings,
+    clipboard,
+    snippets,
+    quicklinks,
+    notes,
+    pomodoroState,
+    pomodoroHistory,
+    translationHistory,
+    aiMessages,
+  ]);
 
   // Sync dynamic system & app hotkeys to the Tauri 2 Rust backend whenever bindings or paths change
   useEffect(() => {
@@ -468,6 +541,7 @@ export default function App() {
       { id: 'sys:togglePalette', combo: settings.hotkeys.togglePalette },
       { id: 'sys:clipboardHistory', combo: settings.hotkeys.clipboardHistory },
       { id: 'sys:translateSelection', combo: settings.hotkeys.translateSelection },
+      { id: 'sys:openNotes', combo: settings.hotkeys.openNotes },
       { id: 'sys:windowLeftHalf', combo: settings.hotkeys.windowLeftHalf },
       { id: 'sys:windowRightHalf', combo: settings.hotkeys.windowRightHalf },
       { id: 'sys:windowMaximize', combo: settings.hotkeys.windowMaximize },
@@ -568,6 +642,14 @@ export default function App() {
       if (matchesHotkey(e, settings.hotkeys.translateSelection)) {
         e.preventDefault();
         void handleTriggerTranslateSelection();
+        return;
+      }
+      if (matchesHotkey(e, settings.hotkeys.openNotes)) {
+        e.preventDefault();
+        setSettingsOpen(false);
+        setPaletteOpen(true);
+        setScreen('notes');
+        setQuery('');
         return;
       }
       if (matchesHotkey(e, settings.hotkeys.openSettings)) {
@@ -715,6 +797,11 @@ export default function App() {
     showToast('已删除剪贴板记录');
   };
 
+  const handleClearClipboardUnpinned = () => {
+    setClipboard((prev) => prev.filter((i) => i.pinned));
+    showToast('已清空未置顶剪贴板记录');
+  };
+
   const handleAddSnippet = (snip: Omit<SnippetRecord, 'id'>) => {
     setSnippets((prev) => [{ ...snip, id: `snip-${Date.now()}` }, ...prev]);
     showToast(`已创建片段 ${snip.keyword}`);
@@ -792,10 +879,44 @@ export default function App() {
       id: `note-${Date.now()}`,
       title: '新便签',
       content: '',
+      pinned: false,
       updatedAt: Date.now(),
     };
     setNotes((prev) => [created, ...prev]);
     showToast('已新建便签');
+  };
+
+  const handleSaveAINote = (title: string, content: string) => {
+    const created: NoteRecord = {
+      id: `note-ai-${Date.now()}`,
+      title,
+      content,
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+    setNotes((prev) => [created, ...prev]);
+    showToast(`已存为便签：${title}`);
+  };
+
+  const handleTogglePinNote = (id: string) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n))
+    );
+  };
+
+  const handleExportNote = (note: NoteRecord) => {
+    const filename = sanitizeMarkdownFilename(note.title);
+    const body = note.title.trim() ? `# ${note.title.trim()}\n\n${note.content}` : note.content;
+    const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`已导出 ${filename}`);
   };
 
   const handleUpdateNote = (id: string, patch: Partial<Pick<NoteRecord, 'title' | 'content'>>) => {
@@ -1204,6 +1325,7 @@ export default function App() {
         onCopyClipboard={handleCopyClipboard}
         onTogglePinClipboard={handleTogglePinClipboard}
         onDeleteClipboard={handleDeleteClipboard}
+        onClearClipboardUnpinned={handleClearClipboardUnpinned}
         onAddClipboard={handleAddClipboard}
         onAddSnippet={handleAddSnippet}
         onDeleteSnippet={handleDeleteSnippet}
@@ -1213,7 +1335,10 @@ export default function App() {
         onAddQuicklink={handleAddQuicklink}
         onDeleteQuicklink={handleDeleteQuicklink}
         onCreateNote={handleCreateNote}
+        onSaveAINote={handleSaveAINote}
         onUpdateNote={handleUpdateNote}
+        onTogglePinNote={handleTogglePinNote}
+        onExportNote={handleExportNote}
         onDeleteNote={handleDeleteNote}
         onCopyEmoji={handleCopyEmoji}
         onRecordUsage={handleRecordUsage}

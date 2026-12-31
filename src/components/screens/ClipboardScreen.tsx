@@ -9,6 +9,7 @@ interface ClipboardScreenProps {
   onCopy: (item: ClipboardItem) => void;
   onTogglePin: (id: string) => void;
   onDelete: (id: string) => void;
+  onClearUnpinned: () => void;
   onAdd: (content: string, kind: ClipboardItem['kind']) => void;
 }
 
@@ -36,15 +37,24 @@ export function ClipboardScreen({
   onCopy,
   onTogglePin,
   onDelete,
+  onClearUnpinned,
   onAdd,
 }: ClipboardScreenProps) {
   const [filter, setFilter] = useState<ClipFilter>('all');
   const [selectedId, setSelectedId] = useState<string>(items[0]?.id ?? '');
   const [adding, setAdding] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [draft, setDraft] = useState('');
   const [draftKind, setDraftKind] = useState<ClipboardItem['kind']>('text');
   const [formError, setFormError] = useState('');
+  const unpinnedCount = useMemo(() => items.filter((i) => !i.pinned).length, [items]);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const t = window.setTimeout(() => setConfirmClear(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmClear]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -136,17 +146,41 @@ export function ClipboardScreen({
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setAdding((v) => !v);
-            setFormError('');
-          }}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{adding ? '收起' : '新增记录'}</span>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {unpinnedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!confirmClear) {
+                  setConfirmClear(true);
+                  return;
+                }
+                onClearUnpinned();
+                setConfirmClear(false);
+              }}
+              title="保留已置顶记录，清空其他历史"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                confirmClear
+                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+                  : 'text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/30'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{confirmClear ? '确认清空' : '清空'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setAdding((v) => !v);
+              setFormError('');
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{adding ? '收起' : '新增记录'}</span>
+          </button>
+        </div>
       </div>
 
       {adding && (

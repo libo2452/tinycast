@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pencil, Plus, Trash2, Zap } from 'lucide-react';
+import { isTauriRuntime } from '../bridge/tauriBridge';
+import { testAIModelConnection } from '../core/aiClient';
 import {
   AI_PRESETS,
   AIModelStatus,
@@ -45,7 +47,10 @@ export function AIModelSettingsPanel({ aiSettings, onUpdateAI }: AIModelSettings
     targetId?: string;
   }>({ status: 'idle' });
 
+  const isNative = isTauriRuntime();
+
   useEffect(() => {
+    if (isNative) return;
     let active = true;
     fetch('/api/ai/models')
       .then((res) => (res.ok ? res.json() : null))
@@ -60,7 +65,7 @@ export function AIModelSettingsPanel({ aiSettings, onUpdateAI }: AIModelSettings
     return () => {
       active = false;
     };
-  }, []);
+  }, [isNative]);
 
   const handleApplyTemplate = (templateId: string) => {
     const tpl = GENERIC_PROVIDER_TEMPLATES.find((t) => t.id === templateId);
@@ -136,17 +141,12 @@ export function AIModelSettingsPanel({ aiSettings, onUpdateAI }: AIModelSettings
   const handleTestConnection = async (baseUrl: string, modelId: string, targetId?: string) => {
     setTestState({ status: 'loading', targetId });
     try {
-      const res = await fetch('/api/ai/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseUrl, modelId }),
-      });
-      const data = (await res.json()) as { ok?: boolean; latencyMs?: number; error?: string };
-      if (!res.ok || !data.ok) {
+      const data = await testAIModelConnection(baseUrl, modelId);
+      if (!data.ok) {
         setTestState({
           status: 'error',
           targetId,
-          message: data.error || `连接失败（HTTP ${res.status}）`,
+          message: data.error || '连接失败，请检查配置。',
         });
         return;
       }
@@ -179,10 +179,12 @@ export function AIModelSettingsPanel({ aiSettings, onUpdateAI }: AIModelSettings
         {/* Server secret boundary notice (no API key input in UI) */}
         <div className="rounded-xl px-3.5 py-2.5 bg-slate-100/80 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800/80 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 space-y-1">
           <p className="font-medium text-slate-900 dark:text-slate-100">
-            密钥托管在服务端（CUSTOM_AI_API_KEY）
+            密钥托管在{isNative ? '桌面端环境变量' : '服务端'}（CUSTOM_AI_API_KEY）
           </p>
           <p>
-            {serverStatus?.hasCustomKey
+            {isNative
+              ? '独立桌面端通过 Rust 原生直接请求 HTTPS 模型接口，从系统环境变量或应用目录 .env 读取 CUSTOM_AI_API_KEY，无需启动本地 Node 服务。'
+              : serverStatus?.hasCustomKey
               ? '已检测到服务端环境变量 CUSTOM_AI_API_KEY，请求会经由后端安全转发，浏览器不会保存密钥。'
               : '尚未检测到 CUSTOM_AI_API_KEY。请在 Settings → Secrets（或本地 .env）配置该变量，浏览器与导出的 JSON 备份不会保存 API 密钥。'}
           </p>

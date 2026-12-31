@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { streamAIChat } from '../../core/aiClient';
 import { AISettings, getActiveCustomModel } from '../../core/aiConfig';
 import { formatHotkeyForPlatform, ResolvedPlatform } from '../../core/platform';
 import {
@@ -107,58 +108,22 @@ export function TranslateScreen({
     setLastEffectiveTarget(effectiveTarget);
 
     try {
-      const response = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [{ role: 'user', content: userPrompt }],
-          customModel: {
-            baseUrl: activeCustomModel.baseUrl,
-            modelId: activeCustomModel.modelId,
-            temperature: Math.min(activeCustomModel.temperature, 0.4),
-            maxTokens: activeCustomModel.maxTokens,
-          },
-          systemInstruction,
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        let msg = `翻译请求失败（HTTP ${response.status}）`;
-        try {
-          const data = (await response.json()) as { error?: string };
-          if (data.error) msg = data.error;
-        } catch {
-          // Keep HTTP message
-        }
-        throw new Error(msg);
-      }
-      if (!response.body) throw new Error('服务端未返回流式响应。');
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
       let accumulated = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payloadStr = line.slice(5).trim();
-          if (!payloadStr) continue;
-          const payload = JSON.parse(payloadStr) as { type?: string; text?: string; error?: string };
-          if (payload.type === 'error') throw new Error(payload.error || 'AI 翻译出错');
-          if (payload.type === 'delta' && payload.text) {
-            accumulated += payload.text;
-            setTranslatedText(accumulated);
-          }
-        }
-      }
+      await streamAIChat(
+        {
+          messages: [{ role: 'user', content: userPrompt }],
+          baseUrl: activeCustomModel.baseUrl,
+          modelId: activeCustomModel.modelId,
+          temperature: Math.min(activeCustomModel.temperature, 0.4),
+          maxTokens: activeCustomModel.maxTokens,
+          systemInstruction,
+        },
+        (chunk) => {
+          accumulated += chunk;
+          setTranslatedText(accumulated);
+        },
+        controller.signal
+      );
 
       if (accumulated.trim()) {
         onAddHistory({

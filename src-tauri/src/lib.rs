@@ -48,6 +48,14 @@ fn toggle_palette_window(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn set_auto_hide_on_blur(
+    state: tauri::State<'_, commands::clipboard::AutoHideOnBlurState>,
+    enabled: bool,
+) {
+    state.0.store(enabled, Ordering::Relaxed);
+}
+
+#[tauri::command]
 fn set_tray_title(
     app: tauri::AppHandle,
     state: tauri::State<'_, PomodoroTrayMenuState>,
@@ -95,6 +103,7 @@ fn set_tray_title(
 pub fn run() {
     tauri::Builder::default()
         .manage(commands::clipboard::PalettePinState(AtomicBool::new(false)))
+        .manage(commands::clipboard::AutoHideOnBlurState(AtomicBool::new(true)))
         .manage(commands::clipboard::ClipboardWatcherState::default())
         .manage(commands::hotkeys::RegisteredHotkeysState::default())
         .manage(PomodoroTrayMenuState::default())
@@ -230,7 +239,12 @@ pub fn run() {
                         .try_state::<commands::clipboard::PalettePinState>()
                         .map(|s| s.0.load(Ordering::Relaxed))
                         .unwrap_or(false);
-                    if !is_pinned {
+                    let auto_hide = window
+                        .app_handle()
+                        .try_state::<commands::clipboard::AutoHideOnBlurState>()
+                        .map(|s| s.0.load(Ordering::Relaxed))
+                        .unwrap_or(true);
+                    if auto_hide && !is_pinned {
                         let _ = window.hide();
                     }
                 }
@@ -245,11 +259,16 @@ pub fn run() {
             commands::clipboard::paste_to_frontmost,
             commands::clipboard::read_selected_text,
             commands::clipboard::set_clipboard_watcher_enabled,
+            commands::clipboard::set_clipboard_privacy_config,
             commands::clipboard::hide_palette,
             commands::clipboard::set_palette_always_on_top,
             commands::clipboard::start_palette_drag,
             commands::hotkeys::sync_global_hotkeys,
             commands::hotkeys::clear_global_hotkeys,
+            commands::ai::ai_chat_stream,
+            commands::ai::ai_test_model,
+            commands::ai::set_autostart_enabled,
+            set_auto_hide_on_blur,
             set_tray_title,
         ])
         .run(tauri::generate_context!())

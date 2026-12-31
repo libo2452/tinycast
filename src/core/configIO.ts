@@ -14,6 +14,7 @@ import {
   sanitizeAISettings,
 } from './aiConfig';
 import { CustomAppRecord, sanitizeCustomApps } from './apps';
+import { sanitizeIgnoredApps } from './clipboardFilter';
 import { sanitizePaletteOffset, sanitizePaletteSize, sanitizePinnedIds } from './paletteWindow';
 import { SnippetRecord } from './snippets';
 
@@ -23,6 +24,10 @@ export interface ExportableSettings {
   windowGap: number;
   maxClipboardItems: number;
   autoCloseOnRun: boolean;
+  autoHideOnBlur?: boolean;
+  clipboardIgnoreSecrets?: boolean;
+  clipboardIgnoredApps?: string[];
+  aiPersistHistory?: boolean;
   paletteAlwaysOnTop?: boolean;
   paletteOffset?: { x: number; y: number };
   paletteSize?: { width: number; height: number };
@@ -32,6 +37,7 @@ export interface ExportableSettings {
     togglePalette: string;
     clipboardHistory: string;
     translateSelection?: string;
+    openNotes?: string;
     windowLeftHalf: string;
     windowRightHalf: string;
     windowMaximize: string;
@@ -62,6 +68,7 @@ export interface ExportableNote {
   id: string;
   title: string;
   content: string;
+  pinned?: boolean;
   updatedAt: number;
 }
 
@@ -308,6 +315,7 @@ function parseNotesList(raw: unknown[]): ExportableNote[] {
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id : makeId('note', i),
       title,
       content,
+      pinned: Boolean(obj.pinned),
       updatedAt: parseTimestamp(obj.updatedAt ?? obj.modifiedAt ?? obj.date, Date.now()),
     });
   });
@@ -333,6 +341,18 @@ function parseSettings(raw: unknown): Partial<ExportableSettings> | undefined {
   if (typeof obj.autoCloseOnRun === 'boolean') {
     out.autoCloseOnRun = obj.autoCloseOnRun;
   }
+  if (typeof obj.autoHideOnBlur === 'boolean') {
+    out.autoHideOnBlur = obj.autoHideOnBlur;
+  }
+  if (typeof obj.clipboardIgnoreSecrets === 'boolean') {
+    out.clipboardIgnoreSecrets = obj.clipboardIgnoreSecrets;
+  }
+  if (Array.isArray(obj.clipboardIgnoredApps)) {
+    out.clipboardIgnoredApps = sanitizeIgnoredApps(obj.clipboardIgnoredApps);
+  }
+  if (typeof obj.aiPersistHistory === 'boolean') {
+    out.aiPersistHistory = obj.aiPersistHistory;
+  }
   if (typeof obj.paletteAlwaysOnTop === 'boolean') {
     out.paletteAlwaysOnTop = obj.paletteAlwaysOnTop;
   }
@@ -355,6 +375,7 @@ function parseSettings(raw: unknown): Partial<ExportableSettings> | undefined {
       'togglePalette',
       'clipboardHistory',
       'translateSelection',
+      'openNotes',
       'windowLeftHalf',
       'windowRightHalf',
       'windowMaximize',
