@@ -70,4 +70,5 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+          tauriScript: npm run tauri
           args: ${{ matrix.args }}
