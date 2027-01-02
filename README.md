@@ -192,6 +192,8 @@ npx tauri signer generate -w ~/.tauri/tinycast-mini.key
 
 ### 第四步：接入 Tauri 2 自动更新插件
 
+更新插件、进程重启插件及其权限已接入项目。桌面客户端可在「设置 → 常规 → 检查更新」检查 GitHub Releases；发现新版本后会下载、安装并重启。Web 预览不显示此入口。
+
 1. **安装 Rust 与前端依赖**：
    ```bash
    # 在 src-tauri/ 下添加 updater 与重启插件

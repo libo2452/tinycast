@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { check } from '@tauri-apps/plugin-updater';
+import { relaunch } from '@tauri-apps/plugin-process';
 import {
   Clipboard,
   Cpu,
@@ -155,6 +157,30 @@ export function SettingsModal({
   hotkeySyncErrors = {},
   onRecordingChange,
 }: SettingsModalProps) {
+  const [updateStatus, setUpdateStatus] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const checkForUpdates = async () => {
+    if (!isTauriRuntime() || checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatus('正在检查更新…');
+    try {
+      const update = await check();
+      if (!update) {
+        setUpdateStatus('当前已是最新版本');
+        return;
+      }
+      setUpdateStatus(`发现新版本 ${update.version}，正在下载并安装…`);
+      await update.downloadAndInstall();
+      setUpdateStatus('更新已安装，正在重启…');
+      await relaunch();
+    } catch (error) {
+      setUpdateStatus(`检查或安装更新失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [recordingTarget, setRecordingTarget] = useState<RecordingTarget>(null);
   const [hotkeyWarning, setHotkeyWarning] = useState<string | null>(null);
@@ -334,6 +360,25 @@ export function SettingsModal({
           <div className="flex-1 overflow-y-auto palette-scroll p-5 space-y-5">
             {tab === 'general' && (
               <>
+                {isTauriRuntime() && (
+                  <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
+                    <div>
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100">软件更新</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5" role="status">
+                        {updateStatus || '检查 GitHub Releases 上的最新版本'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={checkForUpdates}
+                      disabled={checkingUpdate}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Download className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-pulse' : ''}`} />
+                      检查更新
+                    </button>
+                  </div>
+                )}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/70 dark:border-slate-800/70">
                   <div>
                     <p className="text-xs font-medium text-slate-900 dark:text-slate-100">外观主题</p>
